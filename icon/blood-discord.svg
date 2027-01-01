@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- A game controller covered in dripping blood. Drawn for this project. -->
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34353c"/><stop offset="1" stop-color="#151518"/>
+    </linearGradient>
+    <linearGradient id="pad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f1ec"/><stop offset="1" stop-color="#b9b3ac"/>
+    </linearGradient>
+    <linearGradient id="blood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e01b24"/><stop offset="1" stop-color="#8e0710"/>
+    </linearGradient>
+    <linearGradient id="low" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d01720"/><stop offset=".5" stop-color="#b80f19"/>
+    </linearGradient>
+    <clipPath id="body">
+      <path d="M150 150 C178 138 196 150 214 154 H298 C316 150 334 138 362 150 C414 166 440 236 452 312 C462 378 440 404 412 400 C380 396 362 344 330 322 H182 C150 344 132 396 100 400 C72 404 50 378 60 312 C72 236 98 166 150 150 Z"/>
+    </clipPath>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#back)"/>
+  <!-- cable -->
+  <path d="M256 156 C256 118 236 112 236 84 C236 62 256 54 256 16" fill="none" stroke="#85807a" stroke-width="12"/>
+  <!-- shoulder buttons -->
+  <path d="M124 158 C128 128 148 120 172 122 C192 124 204 132 208 150 Z M388 158 C384 128 364 120 340 122 C320 124 308 132 304 150 Z" fill="#85807a"/>
+  <path d="M150 150 C178 138 196 150 214 154 H298 C316 150 334 138 362 150 C414 166 440 236 452 312 C462 378 440 404 412 400 C380 396 362 344 330 322 H182 C150 344 132 396 100 400 C72 404 50 378 60 312 C72 236 98 166 150 150 Z" fill="url(#pad)"/>
+  <!-- cross, sticks and buttons -->
+  <path d="M136 204 h24 v24 h24 v24 h-24 v24 h-24 v-24 h-24 v-24 h24 Z" fill="#2a2a2f"/>
+  <circle cx="206" cy="290" r="27" fill="#2a2a2f"/><circle cx="206" cy="290" r="16" fill="#4a4a52"/>
+  <circle cx="306" cy="290" r="27" fill="#2a2a2f"/><circle cx="306" cy="290" r="16" fill="#4a4a52"/>
+  <g fill="#2a2a2f"><circle cx="364" cy="208" r="14"/><circle cx="364" cy="272" r="14"/><circle cx="332" cy="240" r="14"/><circle cx="396" cy="240" r="14"/></g>
+  <rect x="232" y="206" width="48" height="12" rx="6" fill="#2a2a2f"/>
+  <!-- blood running over the controller -->
+  <g clip-path="url(#body)">
+    <path d="M40 130 H472 V212 C466 238 448 238 444 214 C440 196 426 196 424 214 V300 C424 322 400 322 400 300 V206 C398 188 380 188 378 204 C376 218 358 218 356 204 C352 180 326 182 324 202 V246 C324 268 300 268 300 246 V196 C298 178 280 178 278 194 V232 C278 252 256 252 256 232 V200 C254 182 234 182 232 200 V262 C232 284 206 284 206 262 V204 C204 186 188 186 186 202 C184 216 168 216 166 202 C162 184 142 186 140 206 V318 C140 342 114 342 114 318 V222 C112 204 98 204 96 222 C94 242 78 244 74 226 L40 240 Z" fill="url(#blood)"/>
+    <path d="M40 420 V352 C62 340 74 372 90 362 C106 350 122 346 150 372 V420 Z M472 420 V352 C450 340 438 372 422 362 C406 350 390 346 362 372 V420 Z" fill="url(#low)"/>
+    <path d="M150 164 C176 152 196 164 214 168 H298 C316 164 334 152 360 164" fill="none" stroke="#ff8a8a" stroke-opacity=".75" stroke-width="8" stroke-linecap="round"/>
+  </g>
+  <!-- drops falling from the grips and the middle -->
+  <g fill="#b80f19">
+    <path d="M80 388 C88 398 90 404 90 420 V440 C90 460 114 460 114 440 V418 C114 404 118 398 128 386 Z"/>
+    <path d="M384 386 C394 398 396 402 396 412 V424 C396 444 418 444 418 424 V414 C418 404 422 398 432 388 Z"/>
+  </g>
+  <g fill="url(#blood)">
+    <path d="M256 340 C256 340 232 378 232 396 A24 24 0 0 0 280 396 C280 378 256 340 256 340 Z"/>
+    <path d="M318 384 C318 384 304 408 304 420 A14 14 0 0 0 332 420 C332 408 318 384 318 384 Z"/>
+  </g>
+  <path d="M244 394 A13 13 0 0 0 254 408" fill="none" stroke="#ff9a9a" stroke-width="6" stroke-linecap="round"/>
+</svg>

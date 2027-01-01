@@ -1,3 +1,5 @@
+<img src="icon/blood-discord.svg" width="128" alt="A game controller dripping with blood">
+
 # Blood Discord
 
 A small native Discord client for Linux, written in [Blood](https://github.com/anomalyco/blood).
@@ -44,7 +46,7 @@ other programs. The one in brackets counts only its part of the shared memory.
 - **Tested on one computer only**, the one above. Other distributions, desktops and graphics cards may not work.
 - **Blood is very new** and changes quickly. Other versions than the one below probably won't build this.
 - "Discord" is a trademark of Discord Inc. The name is used here only to say what the app connects to.
-  The look follows Discord's, but the icons are our own, and its logo and font are not included.
+  The look follows Discord's, but the icons are our own, also the app's, and its logo and font are not included.
 
 ## What it is built with
 
@@ -78,6 +80,10 @@ above, so a package may be missing from the lists.
 
        ./build.sh
        ./blood_discord
+
+4. If you like, add it to the app menu, with its icon (`./install-icon.sh remove` undoes it):
+
+       ./install-icon.sh
 
 Without a login it opens the login page. Its guide explains how to make a bot that belongs to you,
 with your name and picture, and how to log in with it. Discord allows that. The token is stored in
