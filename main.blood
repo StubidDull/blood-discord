@@ -8,13 +8,43 @@ extern service Program {
     fn folder(mut out: [u8]) -> u64 = "bd_program_folder"
 }
 
-/// Where the settings are kept: next to the program.
-priv fn settings_file() -> str needs { Program } {
+/// Where settings and conversations are kept: next to the program.
+priv fn own_folder() -> str needs { Program } {
     let out: Vec<u8> = Vec.filled(4096, 0u8)
     let n = Program.folder(mut out.items.slice_mut(0, 4096))
     out.truncate(n)
     let folder = std.text.from_utf8(out) ?? ""
-    if folder.len() == 0 { "" } else { "$folder/settings.json" }
+    if folder.len() == 0 { "." } else { folder }
+}
+
+/// The remembered conversations. Without a readable file: none.
+pub fn load_book(file: str) -> Book needs { std.sys.Fs } {
+    try { std.json.decode<Book>(std.sys.Fs.read_text(file)?)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => Book {}
+    }
+}
+
+priv fn save_book(file: str, mut s: State) needs { std.sys.Fs, std.sys.Stdio } {
+    if !s.book_changed { return }
+    s.book_changed = false
+    std.sys.write_text(file, std.json.encode(s.book)) catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("The list of conversations could not be saved (${std.text.show(kind)}).")
+    }
+}
+
+/// Opens links in the browser until the app closes.
+priv fn open_links(links: std.sync.Channel<str>) needs { std.sys.Process } {
+    loop {
+        let link = links.recv() catch {
+            std.sync.ChannelClosed { .. } => return
+        }
+        let cmd = std.sys.command("xdg-open")
+        cmd.args = [link]
+        // If it fails, the user sees that no page opens, and can still copy the link.
+        let _ = std.sys.Process.run_status(cmd) catch {
+            std.sys.IoError { .. } => continue
+        }
+    }
 }
 
 /// The saved settings. Without a readable file: the normal ones.
@@ -103,15 +133,17 @@ priv fn tidy_pictures(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) need
 }
 
 /// Shows the window until it closes.
-priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Channel<blood_discord.net.Ask>, pictures: std.sync.Channel<str>, notices: std.sync.Channel<Notice>, orders: std.sync.Channel<blood_discord.net.Order>, doors: std.sync.Channel<blood_discord.net.Entry>, file: str, seed: str) -> u8
+priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Channel<blood_discord.net.Ask>, pictures: std.sync.Channel<str>, notices: std.sync.Channel<Notice>, orders: std.sync.Channel<blood_discord.net.Order>, doors: std.sync.Channel<blood_discord.net.Entry>, links: std.sync.Channel<str>, folder: str, seed: str) -> u8
     needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    let s = State { seed: seed.clone(), settings: load_settings(file) }
+    let file = "$folder/settings.json"
+    let book = "$folder/chats.json"
+    let s = State { seed: seed.clone(), settings: load_settings(file), book: load_book(book) }
     s.orders.push(blood_discord.net.Order.Use { mic: s.settings.mic.clone(), speaker: s.settings.speaker.clone() })
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_idle_wait_ms(LOOK_MS)
     let size = ui.app.WindowSpec {
-        kind: .Standard { initial_size: ui.Size { w: 1100.0, h: 720.0 }, min: .Some(ui.Size { w: 640.0, h: 400.0 }) }
+        kind: .Standard { initial_size: ui.Size { w: 1280.0, h: 800.0 }, min: .Some(ui.Size { w: 760.0, h: 500.0 }) }
     }
     let scroll = Scroll {}
     let settled = std.time.wall_ns()
@@ -123,6 +155,14 @@ priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Chan
         if now - settled > SETTLE_NS {
             settled = now
             s.settle()
+            save_book(book, mut s)
+        }
+        for x in std.mem.take(mut s.links) { let _ = links.try_send(x.clone()) }
+        if s.copy.len() > 0 {
+            let text = std.mem.take(mut s.copy)
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                let _ = sh.clipboard_write(text)
+            }
         }
         if std.mem.replace(mut s.wants_paste, false) { paste(mut r, mut s) }
         for e in std.mem.take(mut s.entries) { let _ = doors.try_send(e.clone()) }
@@ -146,16 +186,18 @@ priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Chan
         for url in s.missing() { let _ = pictures.try_send(url.clone()) }
         follow_end(mut r, mut s, mut scroll)
     }
+    s.remember()
+    save_book(book, mut s)
     0
 }
 
 /// Opens the window and waits until it closes.
 /// Exit code 0: closed normally. Exit code 2: the window could not open.
 pub fn main() -> u8 {
-    let file = ""
+    let folder = ""
     provide { Program } {
         Program.use_own_fonts()
-        file = settings_file()
+        folder = own_folder()
     }
     provide {
         ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup,
@@ -169,6 +211,7 @@ pub fn main() -> u8 {
         let orders = std.sync.Channel.new<blood_discord.net.Order>(0)
         let moves = std.sync.Channel.new<blood_discord.net.Move>(0)
         let doors = std.sync.Channel.new<blood_discord.net.Entry>(0)
+        let links = std.sync.Channel.new<str>(0)
         let seed = "${std.time.wall_ns() / 1_000_000_000}"
         let code: u8 = 0
         scope {
@@ -176,13 +219,15 @@ pub fn main() -> u8 {
             let api = fork { blood_discord.net.serve(asks, news, doors) }
             let loader = fork { blood_discord.net.serve_pictures(pictures, news) }
             let bell = fork { notify(notices) }
+            let browser = fork { open_links(links) }
             let voice = fork { blood_discord.voice.talk(orders, moves, news) }
-            code = show(news, asks, pictures, notices, orders, doors, file, seed)
+            code = show(news, asks, pictures, notices, orders, doors, links, folder, seed)
             // Cancelling one task ends the whole group.
             std.tasks.Task.cancel(move link)
             std.tasks.Task.cancel(move api)
             std.tasks.Task.cancel(move loader)
             std.tasks.Task.cancel(move bell)
+            std.tasks.Task.cancel(move browser)
             std.tasks.Task.cancel(move voice)
         }
         std.sync.Channel.release(move news)
@@ -192,6 +237,7 @@ pub fn main() -> u8 {
         std.sync.Channel.release(move orders)
         std.sync.Channel.release(move moves)
         std.sync.Channel.release(move doors)
+        std.sync.Channel.release(move links)
         code
     }
 }

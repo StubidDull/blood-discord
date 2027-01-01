@@ -13,6 +13,8 @@ namespace blood_discord.net
 pub enum Entry {
     /// Log in with this token of a user account.
     User(std.Redacted<str>)
+    /// Log in with this token of a bot.
+    NewBot(std.Redacted<str>)
     /// Log in as the bot whose token is in KWallet.
     Bot
     /// Log out. The user account's token is removed from KWallet.
@@ -27,12 +29,20 @@ pub enum Entry {
 pub enum News {
     Status(Status)
     /// Who we are logged in as.
-    Me { id: u64, name: str, bot: bool }
+    Me { id: u64, name: str, avatar: str, bot: bool, app: u64 }
     /// Nobody is logged in. `why` says what went wrong, or is "".
-    LoggedOut { why: str }
+    /// `again` means the same token may work later. `stored` tells whether there is a bot in KWallet.
+    LoggedOut { why: str, again: bool, stored: bool }
     /// The login works but could not be stored in KWallet.
     NotKept
     Servers(Vec<Server>)
+    /// An open conversation with the person we asked for.
+    Met(Chat)
+    Found(Search)
+    /// Meeting or finding someone failed.
+    NotMet(str)
+    /// The newest message of a conversation.
+    Latest { channel: u64, last: u64 }
     /// The conversations of a user account.
     Chats(Vec<Chat>)
     /// People this account has blocked.
@@ -170,9 +180,9 @@ priv fn session(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, mo
         if g.refused is .Some(why) { fail Stop { why: why.clone(), retry: false, halt: true } }
         if !visit.online && g.me != 0 {
             visit.online = true
-            if visit.fresh && visit.login.user && !save_user_token(visit.login.token) { tell(news, News.NotKept) }
+            if visit.fresh && !save_login(visit.login) { tell(news, News.NotKept) }
             visit.fresh = false
-            tell(news, News.Me { id: g.me, name: g.own_name.clone(), bot: !g.user })
+            tell(news, News.Me { id: g.me, name: g.own_name.clone(), avatar: g.own_avatar.clone(), bot: !g.user, app: g.app })
             tell(news, News.Status(Status.Online))
             // Wishes from before this login are out of date. The voice task repeats them.
             while moves.try_recv() is .Ok(_) {}
@@ -249,7 +259,7 @@ priv fn keep_going(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>,
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls } {
     let login = stored_login()
     let fresh = false
-    if login is .None { tell(news, News.LoggedOut { why: "" }) }
+    if login is .None { tell(news, News.LoggedOut { why: "", again: false, stored: false }) }
     while !stop.is_cancelled() {
         if login is .Some(x) {
             let _ = asks.try_send(Ask.Use(x.clone()))
@@ -258,23 +268,25 @@ priv fn keep_going(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>,
             let _ = asks.try_send(Ask.Forget)
             login = .None
             let why = ""
+            let again = false
             match result {
                 .Ok(.Closing) => return
                 .Ok(.Out) => if visit.login.user { forget_user_token() }
                 .Err(problem) => {
                     why = problem.why.clone()
+                    again = visit.fresh && !problem.dead
                     if problem.dead {
                         if visit.login.user {
                             // It is worth nothing any more, and would only fail again at the next start.
                             forget_user_token()
                             why = "Discord does not accept this login, or has ended it. It may have noticed the unofficial app. Look at the account in the official app before you decide anything else."
                         } else {
-                            why = "Discord did not accept the bot token. Store it again (see README)."
+                            why = "Discord did not accept the bot's token. Click \"Reset Token\" on its Bot page and paste the new one here."
                         }
                     }
                 }
             }
-            tell(news, News.LoggedOut { why })
+            tell(news, News.LoggedOut { why, again, stored: has_bot() })
             continue
         }
         match next_entry(doors, stop, 0) {
@@ -282,15 +294,24 @@ priv fn keep_going(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>,
                 login = .Some(Login { token, user: true })
                 fresh = true
             }
+            .Some(.NewBot(token)) => {
+                login = .Some(Login { token })
+                fresh = true
+            }
             .Some(.Bot) => {
                 fresh = false
                 let found = try load_bot_token()
                 match found {
                     .Ok(token) => login = .Some(Login { token })
-                    .Err(problem) => tell(news, News.LoggedOut { why: problem.why.clone() })
+                    .Err(problem) => tell(news, News.LoggedOut { why: problem.why.clone(), again: false, stored: false })
                 }
             }
             _ => {}
         }
     }
+}
+
+priv fn has_bot() -> bool needs { std.sys.Process } {
+    let found = try load_bot_token()
+    found.is_ok()
 }

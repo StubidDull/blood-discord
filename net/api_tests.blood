@@ -97,3 +97,48 @@ test "only some answers stop everything" {
     assert is_final(401, "") && is_final(403, "{\"code\":40002}") && is_final(400, "{\"captcha_key\":[]}")
     assert !is_final(403, "{\"code\":50001}") && !is_final(500, "") && !is_final(429, "{}")
 }
+
+test "opening a conversation and searching ask for the right things" {
+    let person = "{\"id\":\"50\",\"username\":\"mara\"}"
+    let body = "{\"id\":\"77\",\"type\":1,\"recipients\":[$person]}"
+    let login = Login { token: std.Redacted.new("secret") }
+    let meeting = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 200, body: std.bytes.of_str(body) }) }
+    provide { std.tasks.PoolTasks, http.Client.Stub(meeting) } {
+        assert meet(login, 50)? == Chat { id: 77, name: "mara", person: 50 }
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].url.ends_with("/users/@me/channels")
+    } catch {
+        Stop { .. } => assert false
+    }
+    let list = "[{\"user\":$person},{\"user\":{\"id\":\"51\",\"username\":\"marabot\",\"bot\":true}}]"
+    let finding = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 200, body: std.bytes.of_str(list) }) }
+    provide { std.tasks.PoolTasks, http.Client.Stub(finding) } {
+        let found = find_people(login, "AR", [20, 21])?
+        assert found == Search { people: [Person { user: 50, guild: 20, channel: 0, name: "mara" }], whole: true }
+        assert find_people(login, "x", [20])?.people.len() == 0
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 3 && sent[0].url.ends_with("/guilds/20/members?limit=1000")
+    } catch {
+        Stop { .. } => assert false
+    }
+}
+
+test "people who want no messages are explained" {
+    assert refusal(403, "{\"code\":50007}").contains("doesn't accept messages")
+}
+
+test "without the switch for members, Discord's own search is used" {
+    // The list of members is refused. Everything else gets the same answer, so the search fails too.
+    let config = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 403, body: std.bytes.of_str("{\"code\":50001}") }) }
+    provide { std.tasks.PoolTasks, http.Client.Stub(config) } {
+        let result = try find_people(Login { token: std.Redacted.new("secret") }, "ma &?", [20, 21])
+        assert result.is_err()
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2 && sent[1].url.contains("/guilds/20/members/search?query=ma%20%26%3F&limit=10")
+    }
+}
+
+test "all names of a member are compared" {
+    let m = std.json.Value.parse("{\"nick\":\"Chef\",\"user\":{\"id\":\"1\",\"username\":\"xx_77\",\"global_name\":\"Zoë\"}}")?
+    assert goes_by(m, "che") && goes_by(m, "77") && goes_by(m, "ZOË") && !goes_by(m, "mara")
+}

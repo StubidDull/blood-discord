@@ -5,11 +5,13 @@
 namespace blood_discord.net
 
 /// A conversation outside of servers. `id` is its channel.
-@derive(Eq, Show) pub struct Chat {
+@derive(Eq, Show, std.Json) pub struct Chat {
     pub id: u64
     pub name: str
     /// Where the picture is, or "".
     pub icon: str = ""
+    /// Who the other one is, or 0 in groups.
+    pub person: u64 = 0
     /// 1 for a conversation with one person. Groups count us too.
     pub people: u64 = 1
     /// The newest message.
@@ -84,7 +86,7 @@ priv fn read_rules(v: std.json.Value) -> Rules {
 }
 
 /// Reads a conversation. `users` are described apart from it in some versions of the login data.
-priv fn read_chat(v: std.json.Value, users: Map<u64, std.json.Value>) -> Option<Chat> {
+pub fn read_chat(v: std.json.Value, users: Map<u64, std.json.Value>) -> Option<Chat> {
     let kind = number_at(v, "type") ?? 0
     if kind != 1 && kind != 3 { return .None }
     let others: Vec<std.json.Value> = each(v, "recipients", whole)
@@ -105,7 +107,7 @@ priv fn read_chat(v: std.json.Value, users: Map<u64, std.json.Value>) -> Option<
         let hash = text_at(v, "icon")
         if hash.len() > 0 { icon = "https://cdn.discordapp.com/channel-icons/$id/$hash.png?size=64" }
     }
-    .Some(Chat { id, name, icon, people: if kind == 1 { 1 } else { others.len() + 1 }, last: id_at(v, "last_message_id") })
+    .Some(Chat { id, name, icon, person: if kind == 1 && others.len() > 0 { id_at(others[0], "id") } else { 0 }, people: if kind == 1 { 1 } else { others.len() + 1 }, last: id_at(v, "last_message_id") })
 }
 
 priv fn Account.silent(a: Account, s: Silence) -> bool { s.on && (s.until == 0 || s.until > a.wall) }

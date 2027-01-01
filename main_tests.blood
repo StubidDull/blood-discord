@@ -43,20 +43,24 @@ test "clicking opens servers, channels, categories and conversations" {
     let s = State { dms: made_up_chats() }
     hear(mut s, .Servers([example_server(20), example_server(30)]))
     let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
-    let root = ui.key("root")
+    let root = body_id().child("left").child("lists")
     let servers = root.child("rail").child("servers")
     click(mut w, mut s, servers.child("s30").child("face"))
     assert s.place == Place.Server(30) && s.picked == 1
-    let list = root.child("side").child("list30")
+    let list = root.child("side").child("in").child("list30")
     click(mut w, mut s, list.child("c2"))
     assert s.picked == 2
+    // The question about joining covers everything else until it is answered.
+    click(mut w, mut s, list.child("h9"))
+    assert s.folded.is_empty()
+    tap(mut s, .DontJoin)
     click(mut w, mut s, list.child("h9"))
     assert s.folded == [9]
     click(mut w, mut s, list.child("h9"))
     assert s.folded.is_empty()
     click(mut w, mut s, root.child("rail").child("dms").child("face"))
     assert s.place == Place.Dms && s.picked == 0
-    click(mut w, mut s, root.child("side").child("list").child("d3"))
+    click(mut w, mut s, root.child("side").child("in").child("list").child("d3"))
     assert s.picked == 3
     // Only text channels and conversations were asked for, and each only once.
     assert s.asks.len() == 2
@@ -67,7 +71,7 @@ test "losing the connection keeps the channels" {
     hear(mut s, .Servers([example_server(20)]))
     hear(mut s, .Status(.Waiting { why: "x", seconds: 5 }))
     let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
-    click(mut w, mut s, ui.key("root").child("side").child("list20").child("c2"))
+    click(mut w, mut s, body_id().child("left").child("lists").child("side").child("in").child("list20").child("c2"))
     assert s.picked == 2
 }
 
@@ -104,7 +108,7 @@ fn said(id: u64, text: str) -> blood_discord.net.Message {
 /// A window with channel 1 of server 20 open, and messages 10 and 11 in it. We are person 7.
 fn chatting() -> State {
     let s = State { dms: made_up_chats(), seed: "s" }
-    hear(mut s, .Me { id: 7, name: "tester", bot: true })
+    hear(mut s, .Me { id: 7, name: "tester", avatar: "", bot: true, app: 9 })
     hear(mut s, .Servers([example_server(20)]))
     hear(mut s, .History { channel: 1, before: 0, messages: [said(10, "a"), said(11, "b")] })
     s.asks.clear()
@@ -230,7 +234,7 @@ test "we are told about messages only when it makes sense" {
     direct.channel = 77
     hear(mut s, .Message(direct))
     assert s.notices.len() == 2 && s.unread == [77]
-    assert s.dms.len() == 4 && s.dms[3] == blood_discord.net.Chat { id: 77, name: "Mara", last: 15 }
+    assert s.dms.len() == 4 && s.dms[0] == blood_discord.net.Chat { id: 77, name: "Mara", person: 5, last: 15 }
 }
 
 test "notifications are bundled and show text as written" {

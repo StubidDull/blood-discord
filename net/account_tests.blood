@@ -28,7 +28,7 @@ test "a user account gets everything at the login" {
     assert g.people == [Person { user: 50, guild: 20, channel: 32, name: "Jo" }]
     let chats = g.account.chats()
     assert chats[0] == Chat { id: 61, name: "jonas, mara", people: 3, last: 800 }
-    assert chats[1] == Chat { id: 60, name: "Jonas", icon: "https://cdn.discordapp.com/avatars/50/abc.png?size=64", last: 700 }
+    assert chats[1] == Chat { id: 60, name: "Jonas", icon: "https://cdn.discordapp.com/avatars/50/abc.png?size=64", person: 50, last: 700 }
     assert g.account.blocked == [51]
     // 30 and 61 were read, 40 is muted.
     assert g.unread() == [60, 31]
@@ -38,7 +38,7 @@ test "the shorter form of the login data works too" {
     let g = arrived("{'user':{'id':'10','username':'spare'},'users':[{'id':'50','username':'jonas'}],'guilds':[{'id':'20','properties':{'name':'Home','owner_id':'99','icon':'x'},'roles':[{'id':'20','permissions':'0'},{'id':'70','permissions':'1024'}],'channels':[{'id':'30','type':0,'name':'general'}]}],'merged_members':[[{'user_id':'10','roles':['70']}]],'private_channels':[{'id':'60','type':1,'recipient_ids':['50']}],'read_state':{'version':1,'entries':[{'id':'60','last_message_id':'1'}]},'user_guild_settings':{'entries':[{'guild_id':null,'channel_overrides':[{'channel_id':'60','muted':true}]}]}}")
     let servers = g.servers()
     assert servers.len() == 1 && servers[0].name == "Home" && servers[0].categories[0].channels.len() == 1
-    assert g.account.chats() == [Chat { id: 60, name: "jonas", muted: true }]
+    assert g.account.chats() == [Chat { id: 60, name: "jonas", person: 50, muted: true }]
 }
 
 test "the login of a user account asks for no intents and names this app" {

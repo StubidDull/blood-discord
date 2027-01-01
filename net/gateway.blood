@@ -29,6 +29,9 @@ pub struct Gateway {
     pub mail: Vec<Event> = []
     pub me: u64 = 0
     pub own_name: str = ""
+    pub own_avatar: str = ""
+    /// The bot's application, for the link that invites it.
+    pub app: u64 = 0
     pub directory: Directory = Directory {}
     pub account: Account = Account {}
     /// Set when `directory` or `account` changed. Whoever shows it sets this back.
@@ -121,7 +124,7 @@ priv fn flag(v: std.json.Value, key: str) -> bool {
 }
 
 /// Fills in name and picture from a description of a member.
-priv fn describe(mut p: Person, member: std.json.Value) {
+pub fn describe(mut p: Person, member: std.json.Value) {
     let .Some(user) = member.get_view("user") else { return }
     let nick = text_at(member, "nick")
     p.name = if nick.len() > 0 { nick } else { display_name(user) }
@@ -210,7 +213,9 @@ priv fn Gateway.on_ready(mut g: Gateway, d: std.json.Value) {
     if d.get_view("user") is .Some(user) {
         g.me = id_at(user, "id")
         g.own_name = if g.user { display_name(user) } else { text_at(user, "username") }
+        g.own_avatar = avatar_url(user)
     }
+    if d.get_view("application") is .Some(x) { g.app = id_at(x, "id") }
     g.own_session = text_at(d, "session_id")
     if text_at(d, "required_action").len() > 0 {
         g.refused = .Some("Discord wants you to confirm something for this account. Open the official app, do what it asks, and then start this app again.")
@@ -288,7 +293,7 @@ pub fn Gateway.on_text(mut g: Gateway, message: str, now: u64) {
 pub fn closed_by_discord(code: u16, reason: str) -> Stop {
     let why = match code {
         4004 => "Discord did not accept the token."
-        4014 => "The bot may not read messages yet. Switch on \"Message Content Intent\" for it in Discord's developer portal (see README)."
+        4014 => "The bot may not read messages yet. Switch on \"Message Content Intent\" on its Bot page in the developer portal, save, and log in again."
         4013 => "Discord did not accept the requested bot permissions."
         0 => "The connection was lost."
         _ => "Discord closed the connection (code $code $reason)."

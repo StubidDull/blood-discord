@@ -1,0 +1,73 @@
+/// Finding people, writing to them first, and adding the bot to servers.
+namespace blood_discord
+
+/// The button that invites the bot, and the link for others.
+pub fn invite_buttons(l: Look, middle: bool, mut v: ui.View<Msg>) {
+    v.row("invite", ui.Box { gap: 8.0, justify: if middle { .Center } else { .Start } }) { mut v =>
+        plain_button(mut v, l, "open", "Open in the browser", Msg.Invite)
+        plain_button(mut v, l, "copy", "Copy the link", Msg.CopyInvite)
+    }
+}
+
+/// The main area for a bot that is on no server yet.
+pub fn no_servers(l: Look, mut v: ui.View<Msg>) {
+    v.col("lonely", ui.Box { h: .Fill, gap: 16.0, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
+        v.text_box("head", "Add the bot to a server", .Fill, .Hug, centered(mut v, 20.0, ui.FACE_SEMIBOLD, l.t.text))
+        v.text_box("text", "If you manage a server, open the link and choose it. If not, send the link to someone who does.", .Fill, .Hug, centered(mut v, 16.0, ui.FACE_REGULAR, l.t.muted))
+        invite_buttons(l, true, mut v)
+    }
+}
+
+/// A small window with one person.
+pub fn person_card(s: State, l: Look, p: blood_discord.net.Person, mut v: ui.View<Msg>) {
+    dialog(mut v, l, "person", 320.0, 0.0, Msg.Away, Msg.Away) { mut v =>
+        v.stack("top", ui.Box { h: fixed(136.0) }) { mut v =>
+            v.rect("banner", ui.Box { style: v.style(ui.Style { bg: .Some(name_color(p.name)) }), h: fixed(88.0) })
+            v.col("place", ui.Box { pad: ui.Insets { left: 16.0, top: 44.0 } }) { mut v =>
+                // The ring has the color of the card, so that the picture looks cut out of the banner.
+                let ring = v.style(ui.Style { bg: .Some(l.popup), corners: .Circle })
+                v.row("ring", ui.Box { style: ring, w: fixed(92.0), h: fixed(92.0), align: .Center, justify: .Center }) { mut v =>
+                    face(s, mut v, "face", p.name, p.avatar, 80.0)
+                }
+            }
+        }
+        v.col("text", ui.Box { gap: 12.0, pad: ui.Insets { left: 20.0, top: 8.0, right: 20.0, bottom: 20.0 } }) { mut v =>
+            v.text_box("name", p.name, .Fill, .Hug, font(mut v, 20.0, ui.FACE_BOLD, l.t.text))
+            if s.trouble.len() > 0 { v.text_box("trouble", s.trouble, .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.bad)) }
+            color_button(mut v, "write", if s.meeting { "One moment ..." } else { "Message" }, l.t.accent, .Fill, Msg.Write(p.user))
+        }
+    }
+}
+
+/// What to say when nobody was found.
+priv fn nobody(whole: bool) -> str {
+    if whole { return "Nobody on your servers has this name." }
+    "Nobody found. Discord only compared the start of account names (those with @). To find display names too, switch on \"Server Members Intent\" on the bot's page in the developer portal."
+}
+
+/// The search above a bot's conversations.
+pub fn finder(s: State, l: Look, mut v: ui.View<Msg>) {
+    v.col("finder", ui.Box { gap: 6.0, pad: ui.Insets { left: 8.0, bottom: 4.0 } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(l.input), border_w: 1.0, border: .Some(l.t.border), radius: 8.0, pad: ui.Insets.xy(10.0, 0.0), font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+        })
+        v.text_field("find", "Find or start a conversation", s.find, ui.FieldSpec { h: fixed(34.0), style: st }) { move change => Msg.FindType(change) }
+        v.on_key(.Enter, ui.Mods {}, Msg.Find)
+        let note = if s.finding { "Searching ..." }
+            else if s.shown is .None && s.trouble.len() > 0 { s.trouble.clone() }
+            else if s.found is .Some(list) { if list.len() == 0 { nobody(s.found_whole) } else { "On your servers" } }
+            else if s.find.value.len() > 0 { "Press Enter to search." }
+            else { "" }
+        if note.len() > 0 { v.text_box("note", note, .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted)) }
+        if s.found is .Some(list) {
+            for p in list {
+                let row = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.hover), radius: 8.0 })
+                v.row("f${p.user}", ui.Box { style: row, h: fixed(42.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    v.on_click(Msg.Show(p.clone()))
+                    face(s, mut v, "face", p.name, p.avatar, 32.0)
+                    lit_line(mut v, l, "name", p.name, 16.0, ui.FACE_MEDIUM, l.t.muted)
+                }
+            }
+        }
+    }
+}

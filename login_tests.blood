@@ -5,7 +5,7 @@ fn key() -> std.Redacted<str> { std.Redacted.new("AAAAAAAAAAAAAAAAAAAAAAAA.BBBBB
 /// A user account with server 20 open.
 fn at_desk() -> State {
     let s = State { seed: "s" }
-    hear(mut s, .Me { id: 7, name: "spare", bot: false })
+    hear(mut s, .Me { id: 7, name: "spare", avatar: "", bot: false, app: 0 })
     hear(mut s, .Servers([example_server(20)]))
     hear(mut s, .Chats(made_up_chats()))
     hear(mut s, .Unread([]))
@@ -14,7 +14,7 @@ fn at_desk() -> State {
 
 test "logging in on the page" {
     let s = State {}
-    hear(mut s, .LoggedOut { why: "" })
+    hear(mut s, .LoggedOut { why: "", again: false, stored: false })
     assert s.page
     let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
     let page = ui.key("login").child("page")
@@ -29,19 +29,47 @@ test "logging in on the page" {
     assert !s.no_token
     click(mut w, mut s, page.child("do").child("enter"))
     assert s.trying && s.entries.len() == 1
-    if s.entries[0] is .User(t) { assert t.eq_str(key().expose().to_owned()) } else { assert false }
-    hear(mut s, .Me { id: 7, name: "spare", bot: false })
+    if s.entries[0] is .NewBot(t) { assert t.eq_str(key().expose().to_owned()) } else { assert false }
+    hear(mut s, .Me { id: 7, name: "spare", avatar: "", bot: false, app: 0 })
     assert !s.page && !s.trying && s.secret is .None
+}
+
+test "the page for a user account is apart from the one for a bot" {
+    let s = State {}
+    hear(mut s, .LoggedOut { why: "", again: false, stored: false })
+    tap(mut s, .Pasted(.Some(key())))
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    let buttons = ui.key("login").child("page").child("do")
+    // Nothing is stored, so there is nothing to use.
+    click(mut w, mut s, buttons.child("bot"))
+    assert !s.trying
+    click(mut w, mut s, buttons.child("other"))
+    // A bot's token must not be sent as a user's.
+    assert s.own_account && s.secret is .None
+    tap(mut s, .Pasted(.Some(key())))
+    tap(mut s, .LogIn)
+    if s.entries[0] is .User(_) {} else { assert false }
+}
+
+test "after a switch was forgotten, the same token can be tried again" {
+    let s = State {}
+    hear(mut s, .LoggedOut { why: "", again: false, stored: false })
+    tap(mut s, .Pasted(.Some(key())))
+    tap(mut s, .LogIn)
+    hear(mut s, .LoggedOut { why: "Switch it on.", again: true, stored: false })
+    assert s.secret is .Some(_) && !s.trying
+    hear(mut s, .LoggedOut { why: "Wrong.", again: false, stored: true })
+    assert s.secret is .None && s.stored
 }
 
 test "a refused login says why and lets the user try again" {
     let s = State {}
-    hear(mut s, .LoggedOut { why: "" })
+    hear(mut s, .LoggedOut { why: "", again: false, stored: false })
     tap(mut s, .Pasted(.Some(key())))
     tap(mut s, .LogIn)
     hear(mut s, .Status(.Waiting { why: "Could not reach Discord.", seconds: 5 }))
     assert login_progress(s) == "Could not reach Discord. Trying again in 5 seconds."
-    hear(mut s, .LoggedOut { why: "No." })
+    hear(mut s, .LoggedOut { why: "No.", again: false, stored: false })
     assert s.page && !s.trying && s.why == "No." && login_progress(s) == ""
     tap(mut s, .UseBot)
     assert s.trying
@@ -52,10 +80,10 @@ test "logging out leaves nothing of the account behind" {
     s.settings = Settings { mic: "usb", speaker: "" }
     hear(mut s, .History { channel: 1, before: 0, messages: [said(10, "private")] })
     s.field.set("half a sentence")
-    tap(mut s, .Pick(2))
+    walk_in(mut s, 2)
     assert s.in_call()
     tap(mut s, .LogOut)
-    hear(mut s, .LoggedOut { why: "" })
+    hear(mut s, .LoggedOut { why: "", again: false, stored: false })
     assert s.page && s.servers.len() == 0 && s.dms.len() == 0 && s.logs.len() == 0 && s.typed.len() == 0 && s.me == 0
     assert s.field.value == "" && !s.in_call() && s.asks.len() == 0
     // The call ends too, and the settings of this PC stay.

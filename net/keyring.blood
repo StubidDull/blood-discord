@@ -37,14 +37,14 @@ pub fn load_user_token() -> std.Redacted<str> needs { std.sys.Process } fails { 
     look_up("user-token", "No user account is stored in KWallet.")?
 }
 
-/// Stores the token of the user account. It goes through a pipe, because other programs can see
+/// Stores the token, in place of an older one of the same kind. It goes through a pipe, because other programs can see
 /// the arguments a program was started with.
-pub fn save_user_token(token: std.Redacted<str>) -> bool needs { std.sys.Process } {
-    let cmd = token_args("store", "user-token")
-    cmd.args.push("--label=Blood Discord account")
+pub fn save_login(login: Login) -> bool needs { std.sys.Process } {
+    let cmd = token_args("store", if login.user { "user-token" } else { "bot-token" })
+    cmd.args.push(if login.user { "--label=Blood Discord account" } else { "--label=Blood Discord bot" })
     try {
         let child = std.sys.spawn_stdin(cmd)?
-        let written = try child.write_all(std.bytes.of_str(token.expose().to_owned()))
+        let written = try child.write_all(std.bytes.of_str(login.token.expose().to_owned()))
         let out = std.sys.PipeChild.close(move child)?
         written.is_ok() && out.status == std.sys.Exit.Code { code: 0 }
     } catch {
