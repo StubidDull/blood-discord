@@ -124,3 +124,27 @@ test "the link that invites the bot" {
     click(mut w, mut s, buttons.child("copy"))
     assert s.links == [s.invite()] && s.copy == s.invite()
 }
+
+test "the window about adding the bot explains both ways" {
+    let s = chatting()
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    let lists = body_id().child("left").child("lists")
+    let panel = ui.key("root").child("add").child("center").child("panel")
+    click(mut w, mut s, lists.child("rail").child("servers").child("add").child("face"))
+    assert s.adding && s.links.len() == 0
+    click(mut w, mut s, panel.child("other").child("button"))
+    assert s.adding && s.copied && s.copy == s.invite()
+    show_again(mut w, s)
+    press(mut w, mut s, .Key { key: .Escape })
+    assert !s.adding && !s.copied
+    // The same from the conversations. Opening the browser closes the window.
+    tap(mut s, .Open(Place.Dms))
+    click(mut w, mut s, lists.child("side").child("in").child("list").child("add").child("in"))
+    assert s.adding
+    click(mut w, mut s, panel.child("mine").child("button"))
+    assert !s.adding && s.links == [s.invite()]
+    // User accounts can't be added to servers this way.
+    s.bot = false
+    tap(mut s, .Adding(true))
+    assert !s.adding
+}

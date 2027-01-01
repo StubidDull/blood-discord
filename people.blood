@@ -2,19 +2,68 @@
 namespace blood_discord
 
 /// The button that invites the bot, and the link for others.
-pub fn invite_buttons(l: Look, middle: bool, mut v: ui.View<Msg>) {
+pub fn invite_buttons(s: State, l: Look, middle: bool, mut v: ui.View<Msg>) {
     v.row("invite", ui.Box { gap: 8.0, justify: if middle { .Center } else { .Start } }) { mut v =>
         plain_button(mut v, l, "open", "Open in the browser", Msg.Invite)
-        plain_button(mut v, l, "copy", "Copy the link", Msg.CopyInvite)
+        plain_button(mut v, l, "copy", if s.copied { "Link copied" } else { "Copy the link" }, Msg.CopyInvite)
+    }
+}
+
+/// One of the two ways to add the bot: when to choose it, how it works, and the text on its button.
+priv struct Way { head: str, text: str, button: str, color: ui.Color }
+
+priv fn way(mut v: ui.View<Msg>, l: Look, key: str, w: Way, move msg: Msg) {
+    let box = v.style(ui.Style { bg: .Some(l.t.surface), radius: 8.0 })
+    v.col(key, ui.Box { style: box, gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.text_box("head", w.head, .Fill, .Hug, font(mut v, 16.0, ui.FACE_SEMIBOLD, l.t.text))
+        v.text_box("text", w.text, .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
+        v.spacer("gap", .Fill, fixed(8.0))
+        color_button(mut v, "button", w.button, w.color, .Fill, move msg)
+    }
+}
+
+/// The window about adding the bot to a server.
+pub fn add_window(s: State, l: Look, mut v: ui.View<Msg>) {
+    dialog(mut v, l, "add", 440.0, 24.0, Msg.Adding(false), Msg.Adding(false)) { mut v =>
+        v.text_box("head", "Add your bot to a server", .Fill, .Hug, font(mut v, 20.0, ui.FACE_BOLD, l.t.text))
+        v.spacer("gap1", .Fill, fixed(6.0))
+        v.text_box("text", "The app only shows servers the bot is on.", .Fill, .Hug, font(mut v, 16.0, ui.FACE_REGULAR, l.t.muted))
+        v.spacer("gap2", .Fill, fixed(12.0))
+        way(mut v, l, "mine", Way {
+            head: "I manage the server", text: "Discord opens in your browser. Choose the server there and confirm."
+            button: "Open in the browser", color: l.t.accent
+        }, Msg.Invite)
+        v.spacer("gap3", .Fill, fixed(8.0))
+        way(mut v, l, "other", Way {
+            head: "Someone else manages it", text: "Send them the link. They choose the server and confirm."
+            button: if s.copied { "Link copied" } else { "Copy the link" }, color: if s.copied { l.good } else { l.button }
+        }, Msg.CopyInvite)
+        v.spacer("gap4", .Fill, fixed(8.0))
+        color_button(mut v, "close", "Close", l.popup, .Fill, Msg.Adding(false))
+    }
+}
+
+/// The line above the conversations that opens this window.
+pub fn add_line(l: Look, mut v: ui.View<Msg>) {
+    v.row("add", ui.Box { h: fixed(42.0), pad: ui.Insets { left: 8.0 } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.hover), radius: 8.0 })
+        v.row("in", ui.Box { style: st, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.on_click(Msg.Adding(true))
+            let circle = v.style(ui.Style { bg: .Some(l.good), corners: .Circle })
+            v.row("sign", ui.Box { style: circle, w: fixed(32.0), h: fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+                icon(mut v, "icon", .Plus, 18.0, ui.Color.from_rgb(0xffffff, 1.0))
+            }
+            one_line(mut v, "text", "Add bot to a server", 16.0, ui.FACE_MEDIUM, l.t.text)
+        }
     }
 }
 
 /// The main area for a bot that is on no server yet.
-pub fn no_servers(l: Look, mut v: ui.View<Msg>) {
+pub fn no_servers(s: State, l: Look, mut v: ui.View<Msg>) {
     v.col("lonely", ui.Box { h: .Fill, gap: 16.0, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
         v.text_box("head", "Add the bot to a server", .Fill, .Hug, centered(mut v, 20.0, ui.FACE_SEMIBOLD, l.t.text))
         v.text_box("text", "If you manage a server, open the link and choose it. If not, send the link to someone who does.", .Fill, .Hug, centered(mut v, 16.0, ui.FACE_REGULAR, l.t.muted))
-        invite_buttons(l, true, mut v)
+        invite_buttons(s, l, true, mut v)
     }
 }
 

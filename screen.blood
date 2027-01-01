@@ -51,14 +51,15 @@ priv fn rail(s: State, l: Look, mut v: ui.View<Msg>) {
                 rail_button(s, mut v, l, "s${x.id}", x.name, x.icon, Place.Server(x.id), has_news(s, x))
             }
             if s.bot && s.app != 0 {
-                let st = v.style(ui.Style { bg: .Some(l.input), hover_bg: .Some(l.good), radius: 12.0 })
+                let st = v.style(ui.Style { bg: .Some(l.good), hover_opacity: .Some(0.85), radius: 12.0 })
                 v.row("add", ui.Box { h: fixed(40.0), pad: ui.Insets { left: 16.0 } }) { mut v =>
                     v.row("face", ui.Box { style: st, w: fixed(40.0), h: fixed(40.0), align: .Center, justify: .Center }) { mut v =>
-                        v.on_click(Msg.Invite)
+                        v.on_click(Msg.Adding(true))
                         v.describe_click_label("Add the bot to a server")
-                        icon(mut v, "icon", .Plus, 20.0, l.t.text)
+                        icon(mut v, "icon", .Plus, 20.0, ui.Color.from_rgb(0xffffff, 1.0))
                     }
                 }
+                v.text_box("add-text", "Add server", .Fill, .Hug, centered(mut v, 11.0, ui.FACE_MEDIUM, l.t.muted))
             }
         }
     }
@@ -116,6 +117,7 @@ priv fn channel_list(s: State, l: Look, server: blood_discord.net.Server, mut v:
 
 priv fn dm_list(s: State, l: Look, mut v: ui.View<Msg>) {
     if s.bot { finder(s, l, mut v) }
+    if s.bot && s.app != 0 { add_line(l, mut v) }
     v.row("head", ui.Box { h: fixed(32.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
         one_line(mut v, "text", "Direct Messages", 14.0, ui.FACE_MEDIUM, l.t.muted)
     }
@@ -256,6 +258,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         if s.asked() is .Some(c) { join_question(s, l, c, mut v) }
+        if s.adding { add_window(s, l, mut v) }
         if s.shown is .Some(p) { person_card(s, l, p, mut v) }
     }
 }

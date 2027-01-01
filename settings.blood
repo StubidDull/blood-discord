@@ -65,7 +65,7 @@ priv fn account_part(s: State, l: Look, mut v: ui.View<Msg>) {
         v.spacer("gap", .Fill, fixed(12.0))
         v.text_box("add", "Add the bot to a server", .Fill, .Hug, font(mut v, 16.0, ui.FACE_MEDIUM, l.t.text))
         v.text_box("more", "If you manage the server, open the link and choose it. If not, send the link to someone who does.", .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
-        invite_buttons(l, false, mut v)
+        invite_buttons(s, l, false, mut v)
     }
 }
 

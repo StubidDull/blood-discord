@@ -39,6 +39,8 @@ pub enum Msg {
     OwnAccount(bool)
     UseBot
     LogOut
+    /// Open or close the window about adding the bot to a server.
+    Adding(bool)
     /// Open or copy the link that adds the bot to a server.
     Invite
     CopyInvite
@@ -163,6 +165,9 @@ pub struct State {
     /// Links to open in the browser, and text for the clipboard, or "".
     pub links: Vec<str> = []
     pub copy: str = ""
+    /// Whether the window about adding the bot to a server is open, and whether its link was copied.
+    pub adding: bool = false
+    pub copied: bool = false
     /// The voice channel we ask about before joining it. 0 means none.
     pub asking: u64 = 0
     /// Whether the settings are open, and which part.
@@ -720,6 +725,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Sound => {
             s.sound = !s.sound
+            s.copied = false
             if s.sound { s.orders.push(blood_discord.net.Order.ListDevices) }
         }
         .OpenPart(part) => s.part = part
@@ -736,8 +742,18 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.no_token = false
             s.why = ""
         }
-        .Invite => s.links.push(s.invite())
-        .CopyInvite => s.copy = s.invite()
+        .Adding(open) => {
+            s.adding = open && s.bot && s.app != 0
+            s.copied = false
+        }
+        .Invite => {
+            s.adding = false
+            s.links.push(s.invite())
+        }
+        .CopyInvite => {
+            s.copied = true
+            s.copy = s.invite()
+        }
         .Show(p) => {
             s.sound = false
             s.trouble = ""

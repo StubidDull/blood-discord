@@ -89,8 +89,8 @@ Without a login it opens the login page. Its guide explains how to make a bot th
 with your name and picture, and how to log in with it. Discord allows that. The token is stored in
 KWallet and never shown, and only text that looks like a token is taken from the clipboard.
 
-A bot only sees servers it was added to. The settings have a link for that: open it if you manage the
-server, or send it to someone who does.
+A bot only sees servers it was added to. The green plus on the left helps with that: it
+opens Discord in the browser if you manage the server, or copies a link for someone who does.
 
 Direct messages: people on those servers can write to the bot, and you can write to them first. Click
 a name in a server's chat or in a voice channel, or search above the conversations (it looks through

@@ -36,3 +36,7 @@ fi
 # Tell the desktop, where such a program exists.
 if command -v update-desktop-database >/dev/null; then update-desktop-database -q "$data/applications" || true; fi
 if command -v kbuildsycoca6 >/dev/null && [ -z "$XDG_DATA_HOME" ]; then kbuildsycoca6 >/dev/null 2>&1 || true; fi
+# KDE remembers icons, also missing ones. This makes it look again.
+if command -v dbus-send >/dev/null && [ -n "$DBUS_SESSION_BUS_ADDRESS" ]; then
+    dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 || true
+fi

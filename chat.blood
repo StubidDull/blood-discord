@@ -216,7 +216,7 @@ pub fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
             .Connecting | .Online => {}
         }
         if name.len() == 0 && s.bot && s.status == .Online && s.servers.len() == 0 {
-            no_servers(l, mut v)
+            no_servers(s, l, mut v)
             return
         }
         if name.len() == 0 {

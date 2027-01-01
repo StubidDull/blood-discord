@@ -40,7 +40,7 @@ priv fn bot_steps() -> Vec<Step> {
             more: "Meta is the Windows key."
         }
         Step {
-            what: "In the app, open the settings (the gear at the bottom left) and add the bot to a server."
+            what: "In the app, click the green plus on the left and add the bot to a server."
             more: "If you manage the server, click \"Open in the browser\". If not, copy the link and send it to someone who does."
         }
     ]
