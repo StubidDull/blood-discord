@@ -57,13 +57,27 @@ other programs. The one in brackets counts only its part of the shared memory.
   https://github.com/googlefonts/noto-emoji (`2D/fonts/NotoColorEmoji.ttf`, SHA-256
   `15671215ab769fdc7162a045d56fd7d7e477c51b04e6b3c761d914d8fdd6cc44`). Blood can't draw the one
   that comes with Fedora. Only this app uses it.
-- **Fedora packages:** clang, lld, wayland-devel, libxcb-devel, libxkbcommon-devel,
-  freetype-devel, harfbuzz-devel, fontconfig-devel
+- **Fedora packages to build it:** clang, lld, wayland-devel, libxcb-devel, libxkbcommon-devel,
+  freetype-devel, harfbuzz-devel, fontconfig-devel, pipewire-devel, opus-devel
+- **Fedora packages to run it:** libsecret (`secret-tool`, for KWallet), libnotify (`notify-send`),
+  xdg-utils (`xdg-open`), and a graphics driver with Vulkan
 
 ## Build and run
 
-    ./build.sh
-    ./blood_discord
+There is no finished program to download; you build it yourself. This was only tried on the computer
+above, so a package may be missing from the lists.
+
+1. Install the packages:
+
+       sudo dnf install clang lld wayland-devel libxcb-devel libxkbcommon-devel freetype-devel \
+           harfbuzz-devel fontconfig-devel pipewire-devel opus-devel libsecret libnotify xdg-utils
+
+2. Install Blood **0.0.30** from https://github.com/anomalyco/blood/releases/tag/v0.0.30. The build
+   script looks for it in `~/.blood/bin`.
+3. In the project folder, build and start the app:
+
+       ./build.sh
+       ./blood_discord
 
 Without a login it opens the login page. Its guide explains how to make a bot that belongs to you,
 with your name and picture, and how to log in with it. Discord allows that. The token is stored in
@@ -165,6 +179,21 @@ https://github.com/discord/libdave/releases/tag/v1.3.0/cpp
 Discord has two encryptions for the way to its servers. AES-256 is used where possible (from AWS-LC).
 The other one, XChaCha20, comes from Blood's own library, which has not been audited by experts.
 It gives the same results as libsodium. The sound inside is encrypted by libdave either way.
+
+## Licenses
+
+This project's own code is under the MIT license, see `LICENSE`. These parts come from others:
+
+| Part | License | Text |
+|---|---|---|
+| libdave (Discord) | MIT | `vendor/libdave/licenses/libdave` |
+| BoringSSL, in libdave | ISC, OpenSSL and others | `vendor/libdave/licenses/boringssl` |
+| MLS++ (Cisco), in libdave | BSD 2-Clause | `vendor/libdave/licenses/mlspp` |
+| JSON for Modern C++, in libdave | MIT | `vendor/libdave/licenses/nlohmann-json` |
+| wgpu-native (gfx-rs) | MIT or Apache 2.0 | `vendor/wgpu-native/licenses` |
+| Noto Color Emoji (Google) | SIL Open Font License 1.1 | `vendor/noto-emoji/LICENSE` |
+
+Blood downloads its own packages during the build. They are not part of this repository.
 
 ## Stages
 
