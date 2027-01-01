@@ -19,6 +19,9 @@ test "sound survives Opus and the mixer" {
                 loudest = std.num.max(loudest, loudness(out))
             }
         }
+        assert mixer.talking() == [2]
+        mixer.remove(2)
+        assert mixer.talking().len() == 0 && mixer.next() is .None
         mixer.close()
         assert pieces == 43
         assert loudest > 10 && loudest < 30
@@ -39,6 +42,8 @@ test "the mixer drops repeated packets and adds voices together" {
             mixer.add(Heard { ssrc: 7, user: 3, sequence: i.to_u16(), opus: opus.clone() })
         }
         assert mixer.next() is .Some(_)
+        // Silence is not speaking.
+        assert mixer.talking().len() == 0
         mixer.close()
     }
 }
@@ -46,4 +51,10 @@ test "the mixer drops repeated packets and adds voices together" {
 test "packet numbers are compared across the restart at zero" {
     assert is_newer(0, 65535) && is_newer(5, 4)
     assert !is_newer(65535, 0) && !is_newer(4, 4)
+}
+
+test "the device list is split into microphones and speakers" {
+    let text = "M\tusb\tUSB Mic\nS\tjack\tHead phones\nbroken\nM\tcam\tCamera\n"
+    assert read_devices(text, "M") == [blood_discord.net.Device { name: "usb", label: "USB Mic" }, blood_discord.net.Device { name: "cam", label: "Camera" }]
+    assert read_devices(text, "S").len() == 1 && read_devices("", "S").len() == 0
 }

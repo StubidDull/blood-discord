@@ -1,0 +1,98 @@
+namespace blood_discord.voice
+
+fn ticket(endpoint: str) -> blood_discord.net.Order {
+    .Ticket { guild: 20, ticket: blood_discord.net.VoiceTicket { guild: 20, endpoint: endpoint.clone(), token: std.Redacted.new("t") } }
+}
+
+fn place(channel: u64) -> blood_discord.net.Order { .Own { guild: 20, channel, session_id: "s" } }
+
+fn to(channel: u64, muted: bool) -> blood_discord.net.Move { blood_discord.net.Move { guild: 20, channel, muted, deaf: false } }
+
+/// A desk in a running call in channel 30 of server 20.
+fn in_call() -> Desk {
+    let d = Desk {}
+    d.take(.Online { me: 10 })
+    d.take(.Join { guild: 20, channel: 30 })
+    d.ask()
+    d.take(place(30))
+    d.take(ticket("a"))
+    let _ = d.pass()
+    d.moves.clear()
+    d
+}
+
+test "joining asks once, and needs both of Discord's answers" {
+    let d = Desk {}
+    d.take(.Online { me: 10 })
+    d.take(.Join { guild: 20, channel: 30 })
+    d.ask()
+    assert d.moves == [to(30, false)]
+    d.take(ticket("a"))
+    assert !d.can_connect() && d.pass() is .None
+    d.take(place(30))
+    if d.pass() is .Some(p) {
+        assert p.seat == blood_discord.net.Seat { user: 10, guild: 20, channel: 30 } && p.session_id == "s" && p.ticket.endpoint == "a"
+    } else { assert false }
+    // Every ticket is used once.
+    assert d.pass() is .None
+    d.take(.Join { guild: 20, channel: 30 })
+    assert !d.restart
+}
+
+test "starting over leaves first, and old news don't confuse us" {
+    let d = in_call()
+    d.ask()
+    assert d.moves == [to(0, false), to(30, false)]
+    d.take(place(0))
+    assert d.wanted is .Some(_) && !d.removed && !d.can_connect()
+    d.take(place(30))
+    d.take(ticket("b"))
+    assert d.can_connect()
+}
+
+test "being taken out of the channel ends the call, being moved continues it" {
+    let d = in_call()
+    d.take(place(31))
+    assert d.restart && d.wanted == .Some(blood_discord.net.Seat { user: 0, guild: 20, channel: 31 })
+    let e = in_call()
+    e.take(.Own { guild: 99, channel: 0, session_id: "x" })
+    assert e.wanted is .Some(_)
+    e.take(place(0))
+    assert e.wanted is .None && e.removed
+}
+
+test "a new voice server is used without leaving" {
+    let d = in_call()
+    d.take(ticket("b"))
+    assert !d.restart && d.can_connect() && d.moves.len() == 0
+}
+
+test "a new login starts the call again" {
+    let d = in_call()
+    d.take(.Offline)
+    assert !d.online && !d.restart
+    d.take(.Online { me: 10 })
+    assert d.restart && !d.can_connect()
+}
+
+test "others see when we are muted, but only while we are in a channel" {
+    let d = Desk {}
+    d.take(.Mute(true))
+    assert d.moves.len() == 0 && d.silent()
+    let e = in_call()
+    e.take(.Mute(true))
+    e.take(.Mute(false))
+    assert e.moves == [to(30, true), to(30, false)]
+    e.take(.Deafen(true))
+    assert e.silent() && e.moves[2].muted && e.moves[2].deaf
+    e.take(.Leave)
+    assert e.wanted is .None && !e.removed && e.moves[3].channel == 0
+    e.take(.Leave)
+    assert e.moves.len() == 4
+}
+
+test "we wait longer each time, and stop when trying again can't help" {
+    assert call_wait(0) == 2 && call_wait(3) == 16 && call_wait(9) == 30
+    assert closed_by_voice(4006, "").retry && closed_by_voice(0, "").retry && closed_by_voice(4014, "").retry
+    assert !closed_by_voice(4021, "").retry && !closed_by_voice(4022, "").retry && !closed_by_voice(4017, "").retry
+}

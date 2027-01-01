@@ -35,6 +35,14 @@ to "All Messages", unless you are looking at that channel. They use Fedora's `no
 If the connection drops, it tries again after 5 seconds, then 10, 20 and so on up to 5 minutes.
 With a wrong token it stops and says so.
 
+Click a voice channel to join it. The panel at the bottom left shows the call, with **Mute**,
+**Deafen** and **Leave**. Mute really stops the microphone, so the desktop no longer shows it as in
+use. **Sound** chooses microphone and speakers; the choice is saved in `settings.json` next to the
+program. The microphone is open all the time during a call; there is no push-to-talk.
+
+If a call breaks off, it joins again by itself, up to 6 times in a row with growing pauses. After a
+call, its packet counters are printed in the terminal.
+
 Exit code 0 means it closed normally, 2 means the window could not open.
 If you move the project folder, run `./build.sh` again: the program remembers
 where the graphics library is.
@@ -45,6 +53,7 @@ Known gaps:
   uses only one spare font.
 - The text field has one line. Bold, links and so on show as typed, and text can't be selected.
 - No sending of files, no reactions, forums or threads. Moving pictures stand still.
+- No stage channels, video, screen sharing, or volume per person. No noise suppression.
 - The mute settings of an account are not read.
 
 ## Voice test (stage 2)
@@ -70,12 +79,9 @@ Uses an official bot, never a user account.
 
 Tested on 2027-01-01 in real calls: joining, hearing and speaking work in both modes.
 
-Known gaps, to solve in stage 5:
-
-- In one 3-minute call, 52 of 1892 packets could not be decrypted (libdave code 1). Probably
-  sound sent with the old key while the bot was joining, but this is not confirmed.
-- Only AES-256 servers work. Discord also requires XChaCha20 support.
-- A lost connection ends the test instead of reconnecting.
+In two calls, about 50 packets (one second of sound) could not be decrypted (libdave code 1), after
+the key was there. Probably that is sound the other app sent without end-to-end encryption while the
+encryption was starting, which we never play. It is counted separately now, to confirm this.
 
 ## Encryption
 
@@ -84,10 +90,14 @@ https://github.com/discord/libdave/releases/tag/v1.3.0/cpp
 (`libdave-Linux-X64-boringssl.zip`, SHA-256
 `096e2b4cb64f4c9a5551b954ff717a89db7c5fe94e901860c339dd98d6f2c15d`).
 
+Discord has two encryptions for the way to its servers. AES-256 is used where possible (from AWS-LC).
+The other one, XChaCha20, comes from Blood's own library, which has not been audited by experts.
+It gives the same results as libsodium. The sound inside is encrypted by libdave either way.
+
 ## Stages
 
 1. Empty window (works)
 2. Voice test with an official bot (works)
 3. Servers, channels, DMs (works with the bot; login with a user account is still missing)
 4. Messages, images, notifications (works with the bot)
-5. Voice in the app
+5. Voice in the app (works with the bot)

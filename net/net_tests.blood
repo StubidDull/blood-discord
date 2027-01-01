@@ -6,15 +6,27 @@ test "the bot logs in, sees people in voice channels and gets a ticket" {
     assert g.outbox.len() == 1
     g.on_text("{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"user\":{\"id\":\"10\",\"username\":\"tester\"}}}", 0)
     assert g.me == 10 && g.bot_name == "tester"
-    g.on_text("{\"op\":0,\"s\":2,\"t\":\"GUILD_CREATE\",\"d\":{\"id\":\"20\",\"voice_states\":[{\"user_id\":\"50\",\"channel_id\":\"30\"}]}}", 0)
-    assert g.seats == [Seat { user: 50, guild: 20, channel: 30 }]
-    g.on_text("{\"op\":0,\"s\":3,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"60\",\"channel_id\":\"30\",\"member\":{\"user\":{\"bot\":true}}}}", 0)
-    assert g.seats.len() == 1
+    g.on_text("{\"op\":0,\"s\":2,\"t\":\"GUILD_CREATE\",\"d\":{\"id\":\"20\",\"voice_states\":[{\"user_id\":\"50\",\"channel_id\":\"30\",\"self_mute\":true}],\"members\":[{\"nick\":\"Jo\",\"user\":{\"id\":\"50\",\"username\":\"jonas\"}}]}}", 0)
+    assert g.people == [Person { user: 50, guild: 20, channel: 30, name: "Jo", muted: true }]
+    g.on_text("{\"op\":0,\"s\":3,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"60\",\"channel_id\":\"30\",\"member\":{\"user\":{\"username\":\"music\",\"bot\":true}}}}", 0)
+    assert g.people.len() == 2 && g.someone() == .Some(Seat { user: 50, guild: 20, channel: 30 })
     g.on_text("{\"op\":0,\"s\":4,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"10\",\"channel_id\":\"30\",\"session_id\":\"s1\"}}", 0)
     g.on_text("{\"op\":0,\"s\":5,\"t\":\"VOICE_SERVER_UPDATE\",\"d\":{\"guild_id\":\"20\",\"token\":\"t\",\"endpoint\":\"voice.example:443\"}}", 0)
     assert g.session_id == "s1" && g.ticket is .Some(_)
-    g.on_text("{\"op\":0,\"s\":6,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"50\",\"channel_id\":null}}", 0)
-    assert g.seats.len() == 0
+    assert g.own == [OwnPlace { guild: 20, channel: 30, session_id: "s1" }]
+    // Unmuting keeps the name, even if Discord doesn't repeat it.
+    g.on_text("{\"op\":0,\"s\":6,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"50\",\"channel_id\":\"31\"}}", 0)
+    assert g.people[0] == Person { user: 50, guild: 20, channel: 31, name: "Jo" }
+    g.on_text("{\"op\":0,\"s\":7,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"50\",\"channel_id\":null}}", 0)
+    assert g.someone() is .None && !g.still_there(Seat { user: 50, guild: 20, channel: 31 })
+}
+
+test "voice wishes are written the way Discord wants them" {
+    let g = Gateway.new(std.Redacted.new("abc"))
+    g.move_to(Move { guild: 20, channel: 30, muted: true, deaf: false })
+    g.move_to(Move { guild: 20, channel: 0, muted: false, deaf: false })
+    if g.outbox[0] is .Text(t) { assert t == "{\"op\":4,\"d\":{\"guild_id\":\"20\",\"channel_id\":\"30\",\"self_mute\":true,\"self_deaf\":false}}" } else { assert false }
+    if g.outbox[1] is .Text(t) { assert t.contains("\"channel_id\":null") } else { assert false }
 }
 
 test "the heartbeat carries the last number Discord sent" {

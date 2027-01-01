@@ -41,7 +41,7 @@ pub fn poll(mut conn: http.WsConn, wait_ns: u64) -> Incoming
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Stop } {
     let event = conn.next_event(std.sys.Clock.now() + wait_ns) catch {
         http.WsConnError.Transport(http.FetchError.Timeout) => return Incoming.Nothing
-        e => fail Stop { why: "The connection broke ($e)." }
+        _ => fail Stop { why: "The connection was lost." }
     }
     match move event {
         .Some(http.WsEvent.Message(http.WsMessage.Text(t))) => Incoming.Text(t)
@@ -64,7 +64,7 @@ pub fn send_all(mut conn: http.WsConn, mut outbox: Vec<Outgoing>)
             }
             true
         } catch {
-            e => fail Stop { why: "Sending failed ($e)." }
+            _ => fail Stop { why: "The connection was lost." }
         }
         let _ = sent
     }

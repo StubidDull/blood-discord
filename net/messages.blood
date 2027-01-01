@@ -86,7 +86,7 @@ pub fn display_name(user: std.json.Value) -> str {
     if shown.len() > 0 { shown } else { text_at(user, "username") }
 }
 
-priv fn avatar_url(user: std.json.Value) -> str {
+pub fn avatar_url(user: std.json.Value) -> str {
     let hash = text_at(user, "avatar")
     if hash.len() == 0 { "" } else { "https://cdn.discordapp.com/avatars/${id_at(user, "id")}/$hash.png?size=64" }
 }

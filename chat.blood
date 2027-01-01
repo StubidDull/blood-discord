@@ -4,7 +4,7 @@ namespace blood_discord
 /// How long after a message the next one of the same person still belongs to it, in seconds.
 priv const TOGETHER: i64 = 420
 
-priv fn plain_button(mut v: ui.View<Msg>, l: Look, key: str, text: str, move msg: Msg) {
+pub fn plain_button(mut v: ui.View<Msg>, l: Look, key: str, text: str, move msg: Msg) {
     let st = v.style(ui.Style {
         bg: .Some(l.active), hover_bg: .Some(l.t.border), radius: 6.0, pad: ui.Insets.xy(12.0, 6.0)
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(l.t.text)
@@ -144,6 +144,10 @@ priv fn write(s: State, l: Look, place: str, mut v: ui.View<Msg>) {
 
 /// The large area on the right.
 pub fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
+    if s.sound {
+        sound_settings(s, l, mut v)
+        return
+    }
     let bg = v.style(ui.Style { bg: .Some(l.main) })
     v.col("main", ui.Box { style: bg, h: .Fill }) { mut v =>
         let dm = s.dm()
@@ -176,9 +180,13 @@ pub fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
             return
         }
         if !s.can_read() {
+            if channel is .Some(c) && c.kind == .Voice {
+                voice_room(s, l, c, mut v)
+                return
+            }
             let why = if dm is .Some(_) { "This conversation is only an example." }
                 else if channel is .Some(c) && c.kind == .Forum { "Forums are not built yet." }
-                else { "Joining voice channels is not built yet." }
+                else { "Stage channels are not built yet." }
             notice(mut v, l, name, why)
             return
         }

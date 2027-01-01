@@ -5,8 +5,8 @@ namespace blood_discord.voice
 @repr(transparent) @derive(Copy) pub struct Decoder { priv raw: u64 }
 @repr(transparent) @derive(Copy) pub struct AudioHandle { priv raw: u64 }
 
-/// The Opus library from Fedora.
-pub extern service OpusLib {
+/// The Opus library from Fedora. Shareable, because each handle stays with one task.
+pub shareable extern service OpusLib {
     fn encoder_create(rate: i32, channels: i32, purpose: i32, mut error: i32) -> Option<Encoder> = "opus_encoder_create"
     fn encode(e: Encoder, @ptr pcm: [i16], samples: i32, @ptr mut out: [u8], cap: i32) -> i32 = "opus_encode"
     fn encoder_destroy(e: Encoder) = "opus_encoder_destroy"
@@ -15,9 +15,13 @@ pub extern service OpusLib {
     fn decoder_destroy(d: Decoder) = "opus_decoder_destroy"
 }
 
-/// Microphone and speakers, through `native/audio_pipewire.c`.
-pub extern service AudioLib {
-    fn open() -> Option<AudioHandle> = "bd_audio_open"
+/// Microphone and speakers, through `native/audio_pipewire.c` and `native/audio_devices.c`.
+/// Shareable, because each handle stays with one task.
+pub shareable extern service AudioLib {
+    /// Empty names mean: the devices chosen in the system settings.
+    fn open(mic: [u8], speaker: [u8]) -> Option<AudioHandle> = "bd_audio_open"
+    fn mic(a: AudioHandle, on: i32) = "bd_audio_mic"
+    fn devices(mut out: [u8]) -> i64 = "bd_audio_devices"
     fn ok(a: AudioHandle) -> i32 = "bd_audio_ok"
     fn waiting(a: AudioHandle) -> u64 = "bd_audio_waiting"
     fn read(a: AudioHandle, mut out: [i16]) -> u64 = "bd_audio_read"
@@ -57,7 +61,15 @@ priv struct Stream {
     frames: std.VecDeque<Vec<i16>> = std.VecDeque.new()
     last: u16
     playing: bool = false
+    user: u64
+    /// How many more pieces this person counts as speaking.
+    loud: u64 = 0
 }
+
+/// From this loudness on, in percent, someone counts as speaking.
+pub const SPEAKING: u64 = 2
+/// Short pauses between words don't count: for this many pieces someone still "speaks".
+pub const PAUSE: u64 = 15
 
 /// Collects sound from everyone and hands out the mix in 20 ms pieces.
 pub struct Mixer { priv streams: Vec<Stream> = [] }
@@ -78,7 +90,7 @@ priv fn Mixer.index(mut m: Mixer, heard: Heard) -> Option<u64> needs { OpusLib }
     let .Some(decoder) = OpusLib.decoder_create(RATE, 2, mut error) else { return .None }
     // One before the current number, so this first piece counts as new.
     let last = ((heard.sequence.to_u32() + 65535) % 65536).to_u16()
-    m.streams.push(Stream { ssrc: heard.ssrc, decoder, last })
+    m.streams.push(Stream { ssrc: heard.ssrc, decoder, last, user: heard.user })
     .Some(m.streams.len() - 1)
 }
 
@@ -102,16 +114,31 @@ priv fn clip(x: i32) -> i16 { std.num.clamp(x, -32768, 32767).to_i16() }
 pub fn Mixer.next(mut m: Mixer) -> Option<Vec<i16>> {
     let sum: Vec<i32> = []
     for i in 0..m.streams.len() {
+        if m.streams[i].loud > 0 { m.streams[i].loud -= 1 }
         let ready = m.streams[i].frames.len()
         if ready >= START_FRAMES { m.streams[i].playing = true }
         if ready == 0 { m.streams[i].playing = false }
         if !m.streams[i].playing { continue }
         if m.streams[i].frames.pop_front() is .Some(frame) {
+            if loudness(frame) >= SPEAKING { m.streams[i].loud = PAUSE }
             if sum.len() == 0 { sum = Vec.filled(FRAME_VALUES, 0i32) }
             for k in 0..FRAME_VALUES { sum[k] += frame[k].to_i32() }
         }
     }
     if sum.len() == 0 { .None } else { .Some([clip(x) for x in sum]) }
+}
+
+/// Who is speaking right now.
+pub fn Mixer.talking(m: Mixer) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for s in m.streams { if s.loud > 0 && !out.contains(s.user) { out.push(s.user) } }
+    out
+}
+
+/// Forgets someone who left.
+pub fn Mixer.remove(mut m: Mixer, user: u64) needs { OpusLib } {
+    for s in m.streams { if s.user == user { OpusLib.decoder_destroy(s.decoder) } }
+    m.streams.retain { s => s.user != user }
 }
 
 pub fn Mixer.close(mut m: Mixer) needs { OpusLib } {
@@ -149,4 +176,14 @@ pub fn melody() -> Vec<Vec<i16>> {
         }
     }
     frames
+}
+
+/// Reads the device list from `native/audio_devices.c`. `kind` is "M" or "S".
+pub fn read_devices(text: str, kind: str) -> Vec<blood_discord.net.Device> {
+    let out: Vec<blood_discord.net.Device> = []
+    for line in text.lines() {
+        let parts = line.split("\t")
+        if parts.len() == 3 && parts[0] == kind { out.push(blood_discord.net.Device { name: parts[1].clone(), label: parts[2].clone() }) }
+    }
+    out
 }

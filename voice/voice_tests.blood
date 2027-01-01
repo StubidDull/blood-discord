@@ -4,10 +4,10 @@ fn test_key() -> Vec<u8> { Vec.filled(32, 7u8) }
 
 test "a voice packet survives sealing and opening" {
     provide { crypto.awslc.Sys, crypto.awslc.Live } {
-        let packet = seal_packet(test_key(), 9, 513, 96000, 4242, [1u8, 2, 3])?
+        let packet = seal_packet(.Aes, test_key(), 9, 513, 96000, 4242, [1u8, 2, 3])?
         assert packet.len() == 12 + 3 + 16 + 4
         assert packet[0] == 0x80 && packet[1] == 0x78
-        let p = open_packet(test_key(), packet)?
+        let p = open_packet(.Aes, test_key(), packet)?
         assert p.sequence == 513 && p.timestamp == 96000 && p.ssrc == 4242
         assert p.payload == [1u8, 2, 3]
     }
@@ -15,11 +15,11 @@ test "a voice packet survives sealing and opening" {
 
 test "a changed packet or a wrong key is refused" {
     provide { crypto.awslc.Sys, crypto.awslc.Live } {
-        let packet = seal_packet(test_key(), 1, 1, 960, 5, [1u8, 2, 3])?
+        let packet = seal_packet(.Aes, test_key(), 1, 1, 960, 5, [1u8, 2, 3])?
         let wrong = Vec.filled(32, 8u8)
-        assert (try open_packet(wrong, packet)) is .Err(BadPacket.CannotOpen)
+        assert (try open_packet(.Aes, wrong, packet)) is .Err(BadPacket.CannotOpen)
         packet[13] = packet[13] ^ 1
-        assert (try open_packet(test_key(), packet)) is .Err(BadPacket.CannotOpen)
+        assert (try open_packet(.Aes, test_key(), packet)) is .Err(BadPacket.CannotOpen)
     }
 }
 
@@ -31,7 +31,7 @@ test "the header extension that Discord's apps add is removed" {
         let header = packet.clone()
         crypto.Crypto.aes_gcm_seal_into(test_key(), nonce, header, [9u8, 9, 9, 9, 42, 43], mut packet)?
         for b in [0u8, 0, 0, 5] { packet.push(b) }
-        assert open_packet(test_key(), packet)?.payload == [42u8, 43]
+        assert open_packet(.Aes, test_key(), packet)?.payload == [42u8, 43]
     }
 }
 
@@ -41,7 +41,7 @@ test "broken packets never crash the program" (seed: u64, mut random: std.Tape) 
         let packet: Vec<u8> = []
         for _ in 0..n { packet.push(random.pick(256).to_u8()) }
         if n > 1 { packet[0] = 0x80 | (packet[0] & 0x3F); packet[1] = 120 }
-        assert (try open_packet(test_key(), packet)) is .Err(_)
+        assert (try open_packet(.Aes, test_key(), packet)) is .Err(_)
     }
 }
 
@@ -76,5 +76,22 @@ test "libdave works from Blood and refuses to send without a key" {
         assert DaveLib.encrypt(dave, 5, [1u8, 2, 3, 4], mut out.items.slice_mut(0, 4096)) < 0
         assert DaveLib.decrypt(dave, 3333, [1u8, 2, 3, 4], mut out.items.slice_mut(0, 4096)) < 0
         assert DaveLib.decrypt(dave, 9999, [1u8, 2, 3, 4], mut out.items.slice_mut(0, 4096)) == -101
+    }
+}
+
+fn hex(b: [u8]) -> str { std.enc.hex_str(b) }
+
+test "XChaCha20 gives the same result as libsodium" {
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { key[i] = i.to_u8() }
+    let nonce: [u8; 16] = [0, 0, 0, 9, 0, 0, 0, 0x4a, 0, 0, 0, 0, 0x31, 0x41, 0x59, 0x27]
+    assert hex(hchacha20(key, nonce)) == "82413b4227b27bfed30e42508a877d73a0f9e4d58a74a853c12ec41326d3ecdc"
+    provide { crypto.awslc.Sys, crypto.awslc.Live } {
+        let packet = seal_packet(.XChaCha, test_key(), 0x01020304, 513, 96000, 4242, [1u8, 2, 3])?
+        assert hex(packet) == "807802010001770000001092397d536aee80251d13553f003b14a4de6f474101020304"
+        assert open_packet(.XChaCha, test_key(), packet)?.payload == [1u8, 2, 3]
+        assert (try open_packet(.Aes, test_key(), packet)) is .Err(BadPacket.CannotOpen)
+        packet[13] = packet[13] ^ 1
+        assert (try open_packet(.XChaCha, test_key(), packet)) is .Err(BadPacket.CannotOpen)
     }
 }

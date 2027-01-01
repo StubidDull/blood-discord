@@ -1,0 +1,55 @@
+/// What the window, the main connection and the voice task tell each other about calls.
+namespace blood_discord.net
+
+/// Someone in a voice channel.
+@derive(Eq, Show) pub struct Person {
+    pub user: u64
+    pub guild: u64
+    pub channel: u64
+    pub name: str = ""
+    /// Where the picture is, or "".
+    pub avatar: str = ""
+    pub muted: bool = false
+    pub deaf: bool = false
+    pub bot: bool = false
+}
+
+/// A microphone or speakers. `name` is for PipeWire, `label` for people.
+@derive(Eq, Show) pub struct Device { pub name: str, pub label: str }
+
+/// How a call is doing.
+@derive(Eq, Show) pub enum CallState {
+    /// Not in a call.
+    Idle
+    Joining
+    On
+    /// Interrupted. We are trying again.
+    Again(str)
+    /// Over, and this is why.
+    Failed(str)
+}
+
+/// Messages to the voice task. It gets all of them through one channel, so that it can sleep
+/// until something happens.
+pub enum Order {
+    // From the window.
+    Join { guild: u64, channel: u64 }
+    Leave
+    Mute(bool)
+    Deafen(bool)
+    /// Which devices to use. "" means the one chosen in the system settings.
+    Use { mic: str, speaker: str }
+    ListDevices
+    // From the main connection.
+    Online { me: u64 }
+    Offline
+    /// Where Discord says we are. Channel 0 means: in none.
+    Own { guild: u64, channel: u64, session_id: str }
+    Ticket { guild: u64, ticket: VoiceTicket }
+}
+
+/// Asks the main connection to tell Discord where we want to be. Channel 0 means: in none.
+@derive(Copy, Eq, Show) pub struct Move { pub guild: u64, pub channel: u64, pub muted: bool, pub deaf: bool }
+
+/// Where the bot was put by Discord.
+@derive(Eq, Show) pub struct OwnPlace { pub guild: u64, pub channel: u64, pub session_id: str }

@@ -1,0 +1,78 @@
+namespace blood_discord
+
+/// Server 20 is open, with its voice channel 2, and person 5 in there. We are person 7.
+fn at_home() -> State {
+    let s = State {}
+    hear(mut s, .Me { id: 7, name: "tester" })
+    hear(mut s, .Servers([example_server(20), example_server(30)]))
+    hear(mut s, .People([blood_discord.net.Person { user: 5, guild: 20, channel: 2, name: "Mara" }]))
+    s
+}
+
+fn tap(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, msg, mut cmds)
+}
+
+test "clicking a voice channel joins it, and clicking again does nothing" {
+    let s = at_home()
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    let side = ui.key("root").child("side")
+    click(mut w, mut s, side.child("list20").child("c2"))
+    assert s.picked == 2 && s.calls(2) && s.call.state == .Joining
+    click(mut w, mut s, side.child("list20").child("c2"))
+    assert s.orders.len() == 1
+    if s.orders[0] is .Join { guild, channel } { assert guild == 20 && channel == 2 } else { assert false }
+    // Reading elsewhere doesn't end the call.
+    tap(mut s, .Pick(1))
+    assert s.calls(2) && s.orders.len() == 1
+    click(mut w, mut s, side.child("call").child("do").child("mute"))
+    assert s.muted
+    click(mut w, mut s, side.child("call").child("do").child("leave"))
+    assert !s.in_call() && s.orders.len() == 3
+    // Late news about a call we left are ignored.
+    hear(mut s, .Call { guild: 20, channel: 2, state: .On })
+    assert s.call.state == .Idle
+}
+
+test "without the right to connect nothing is joined" {
+    let s = at_home()
+    let server = example_server(20)
+    server.categories[1].channels[0].can_join = false
+    hear(mut s, .Servers([server]))
+    tap(mut s, .Pick(2))
+    assert !s.in_call() && s.orders.len() == 0
+}
+
+test "a call that fails says why, and can be tried again" {
+    let s = at_home()
+    tap(mut s, .Pick(2))
+    hear(mut s, .Call { guild: 20, channel: 2, state: .On })
+    hear(mut s, .Talking([5]))
+    assert s.talking == [5]
+    hear(mut s, .Call { guild: 20, channel: 2, state: .Failed("No network.") })
+    assert !s.in_call() && s.talking.len() == 0
+    tap(mut s, .Pick(2))
+    assert s.calls(2) && s.orders.len() == 2
+}
+
+test "devices are chosen once and then saved" {
+    let s = at_home()
+    tap(mut s, .Sound)
+    assert s.sound && s.orders.len() == 1
+    tap(mut s, .Mic("usb"))
+    tap(mut s, .Mic("usb"))
+    assert s.settings == Settings { mic: "usb", speaker: "" } && s.unsaved && s.orders.len() == 2
+    tap(mut s, .Pick(1))
+    assert !s.sound
+}
+
+test "settings survive closing the app, and a broken file is no problem" {
+    provide { std.sys.MemFs } {
+        assert load_settings("/settings.json") == Settings {}
+        save_settings("/settings.json", Settings { mic: "a \"b\"", speaker: "c" })?
+        assert load_settings("/settings.json") == Settings { mic: "a \"b\"", speaker: "c" }
+        std.sys.write_text("/settings.json", "{broken")?
+        assert load_settings("/settings.json") == Settings {}
+    }
+}

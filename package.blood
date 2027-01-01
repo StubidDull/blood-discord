@@ -20,7 +20,7 @@ Package {
     ffi: Ffi {
         symbols: ["bd_*", "opus_*"]
         linux: Link {
-            c_sources: ["native/dave_bridge.c", "native/audio_pipewire.c", "native/fonts.c"]
+            c_sources: ["native/dave_bridge.c", "native/audio_pipewire.c", "native/audio_devices.c", "native/fonts.c"]
             include_dirs: ["vendor/libdave/include"]
             c_flags: ["-std=gnu23", "-I/usr/include/pipewire-0.3", "-I/usr/include/spa-0.2"]
             libs: ["dave", "opus", "pipewire-0.3"]

@@ -19,6 +19,14 @@ pub enum Msg {
     Drop(str)
     Older
     Reload
+    /// Leave the call, or put away the message about the last one.
+    HangUp
+    Mute
+    Deafen
+    /// Open or close the sound settings.
+    Sound
+    Mic(str)
+    Speaker(str)
     News(blood_discord.net.News)
 }
 
@@ -40,6 +48,12 @@ pub struct Log {
 
 /// A notification for the desktop.
 @derive(Eq, Show) pub struct Notice { pub title: str, pub text: str }
+
+/// The call we are in. `channel` is 0 if there never was one.
+@derive(Eq, Show) pub struct Call { pub guild: u64, pub channel: u64, pub state: blood_discord.net.CallState }
+
+/// What is remembered when the app closes. "" means: the device chosen in the system settings.
+@derive(Eq, Show, std.Json) pub struct Settings { pub mic: str = "", pub speaker: str = "" }
 
 /// Discord's limit for one message.
 pub const LONGEST: u64 = 2000
@@ -72,6 +86,21 @@ pub struct State {
     pub focused: bool = true
     /// Set to scroll to the newest message.
     pub to_end: bool = false
+    /// Everyone in a voice channel.
+    pub people: Vec<blood_discord.net.Person> = []
+    pub call: Call = Call { guild: 0, channel: 0, state: blood_discord.net.CallState.Idle }
+    pub talking: Vec<u64> = []
+    pub muted: bool = false
+    pub deaf: bool = false
+    /// Whether the sound settings are open.
+    pub sound: bool = false
+    pub mics: Vec<blood_discord.net.Device> = []
+    pub speakers: Vec<blood_discord.net.Device> = []
+    pub settings: Settings = Settings {}
+    /// Set when `settings` have to be saved.
+    pub unsaved: bool = false
+    /// For the voice task.
+    pub orders: Vec<blood_discord.net.Order> = []
     pub asks: Vec<blood_discord.net.Ask> = []
     pub notices: Vec<Notice> = []
 }
@@ -109,6 +138,43 @@ pub fn State.can_read(s: State) -> bool {
 pub fn State.can_write(s: State) -> bool {
     if s.dm() is .Some(d) { return !d.example }
     if s.channel() is .Some(c) { has_text(c.kind) && c.can_send } else { false }
+}
+
+/// Everyone in this voice channel.
+pub fn State.people_in(s: State, channel: u64) -> Vec<blood_discord.net.Person> { s.people.filter { p => p.channel == channel } }
+
+/// Whether we are in a call, or on the way into one.
+pub fn State.in_call(s: State) -> bool {
+    match s.call.state {
+        .Idle | .Failed(_) => false
+        .Joining | .On | .Again(_) => true
+    }
+}
+
+/// Whether this is the channel we talk in.
+pub fn State.calls(s: State, channel: u64) -> bool { s.in_call() && s.call.channel == channel }
+
+/// The name of a channel on any server, or "".
+pub fn State.channel_name(s: State, id: u64) -> str {
+    if s.channel_names().find({ c => c.id == id }) is .Some(c) { c.name } else { "" }
+}
+
+/// Joins the open channel if it is a voice channel.
+priv fn State.join(mut s: State) {
+    let .Some(c) = s.channel() else { return }
+    let .Some(server) = s.server() else { return }
+    if c.kind != .Voice || !c.can_join || s.calls(c.id) { return }
+    s.call = Call { guild: server.id, channel: c.id, state: .Joining }
+    s.talking.clear()
+    s.orders.push(blood_discord.net.Order.Join { guild: server.id, channel: c.id })
+}
+
+/// Uses other devices from now on.
+priv fn State.choose(mut s: State, move wanted: Settings) {
+    if wanted == s.settings { return }
+    s.orders.push(blood_discord.net.Order.Use { mic: wanted.mic.clone(), speaker: wanted.speaker.clone() })
+    s.settings = wanted
+    s.unsaved = true
 }
 
 /// How many characters the typed message is over the limit.
@@ -199,7 +265,8 @@ priv fn State.receive(mut s: State, move m: blood_discord.net.Message) {
     let server = s.servers.find { x => x.id == m.guild }
     let noisy = if server is .Some(x) { x.noisy } else { false }
     if !mine && !looking && (m.guild == 0 || m.calls_me || noisy) {
-        let place = if s.channel_names().find({ c => c.id == m.channel }) is .Some(c) { " in #${c.name}" } else { "" }
+        let channel = s.channel_name(m.channel)
+        let place = if channel.len() > 0 { " in #$channel" } else { "" }
         let text = if m.text.len() > 0 { blood_discord.net.snippet(m.text, 200) } else { "Sent a file." }
         s.notices.push(Notice { title: "${m.name}$place", text })
     }
@@ -262,6 +329,18 @@ pub fn State.learn(mut s: State, move news: blood_discord.net.News) {
         }
         .NotSent { tag, why } => if s.sending.find_index({ d => d.tag == tag }) is .Some(at) { s.sending[at].why = why }
         .NoPicture(url) => s.pictures.insert(url, Pic.Failed)
+        .People(list) => s.people = list
+        .Call { guild, channel, state } => {
+            // News about a call the user has left already, or swapped for another one.
+            if s.call.state == .Idle || (s.in_call() && s.call.channel != channel && state is .Idle) { return }
+            s.call = Call { guild, channel, state }
+            if s.call.state != .On { s.talking.clear() }
+        }
+        .Talking(list) => s.talking = list
+        .Devices { mics, speakers } => {
+            s.mics = mics
+            s.speakers = speakers
+        }
         // Pictures have to be given to the window first. `main.blood` does that.
         .Picture { .. } => {}
     }
@@ -285,6 +364,7 @@ priv const MOST_PICTURES: u64 = 900
 pub fn State.missing(mut s: State) -> Vec<str> {
     let urls: Vec<str> = []
     for x in s.servers { urls.push(x.icon.clone()) }
+    for p in s.people { urls.push(p.avatar.clone()) }
     if s.log_at(s.picked) is .Some(at) {
         for m in s.logs[at].messages {
             urls.push(m.avatar.clone())
@@ -312,9 +392,14 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Open(place) => {
             s.chosen = true
+            s.sound = false
             if s.place != place { s.open(place) }
         }
-        .Pick(id) => s.enter(id)
+        .Pick(id) => {
+            s.sound = false
+            s.enter(id)
+            s.join()
+        }
         .Fold(id) => {
             if s.folded.contains(id) { s.folded.retain({ x => x != id }) } else { s.folded.push(id) }
         }
@@ -333,6 +418,25 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let open = s.picked
             s.load(open, 0)
         }
+        .HangUp => {
+            s.call = Call { guild: 0, channel: 0, state: .Idle }
+            s.talking.clear()
+            s.orders.push(blood_discord.net.Order.Leave)
+        }
+        .Mute => {
+            s.muted = !s.muted
+            s.orders.push(blood_discord.net.Order.Mute(s.muted))
+        }
+        .Deafen => {
+            s.deaf = !s.deaf
+            s.orders.push(blood_discord.net.Order.Deafen(s.deaf))
+        }
+        .Sound => {
+            s.sound = !s.sound
+            if s.sound { s.orders.push(blood_discord.net.Order.ListDevices) }
+        }
+        .Mic(name) => s.choose(Settings { mic: name, speaker: s.settings.speaker.clone() })
+        .Speaker(name) => s.choose(Settings { mic: s.settings.mic.clone(), speaker: name })
         .News(x) => s.learn(x)
     }
     if s.picked != before && s.can_write() { cmds.focus(field_id()) }

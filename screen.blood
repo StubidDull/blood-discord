@@ -2,7 +2,7 @@
 namespace blood_discord
 
 /// The colors: the neutral dark theme, in layers that get lighter towards the conversation.
-pub struct Look { pub t: ui.Theme, pub main: ui.Color, pub hover: ui.Color, pub active: ui.Color, pub bad: ui.Color }
+pub struct Look { pub t: ui.Theme, pub main: ui.Color, pub hover: ui.Color, pub active: ui.Color, pub bad: ui.Color, pub good: ui.Color }
 
 priv fn look() -> Look {
     Look {
@@ -11,6 +11,7 @@ priv fn look() -> Look {
         hover: ui.Color.from_rgb(0x232327, 1.0)
         active: ui.Color.from_rgb(0x2e2e33, 1.0)
         bad: ui.Color.from_rgb(0xf87171, 1.0)
+        good: ui.Color.from_rgb(0x4ade80, 1.0)
     }
 }
 
@@ -156,11 +157,12 @@ priv fn channel_list(s: State, l: Look, server: blood_discord.net.Server, mut v:
         }
         for x in c.channels {
             // A closed category still shows the channel you are in, and those with news.
-            if folded && x.id != s.picked && !s.unread.contains(x.id) { continue }
+            if folded && x.id != s.picked && !s.unread.contains(x.id) && !s.calls(x.id) { continue }
             entry(mut v, l, "c${x.id}", x.id == s.picked, s.unread.contains(x.id), 32.0, x.id) { mut v, color =>
                 channel_sign(mut v, x.kind, color)
                 one_line(mut v, "name", x.name, 14.0, ui.FACE_MEDIUM, color)
             }
+            if x.kind == .Voice { voice_people(s, l, x.id, mut v) }
         }
     }
 }
@@ -215,15 +217,17 @@ priv fn sidebar(s: State, l: Look, mut v: ui.View<Msg>) {
                 dm_list(s, l, mut v)
             }
         }
+        call_panel(s, l, mut v)
         let foot = v.style(ui.Style { bg: .Some(l.t.bg) })
         v.row("me", ui.Box { style: foot, h: fixed(56.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             let online = s.status == blood_discord.net.Status.Online
-            let dot = v.style(ui.Style { bg: .Some(if online { ui.Color.from_rgb(0x4ade80, 1.0) } else { l.t.subtle }), corners: .Circle })
+            let dot = v.style(ui.Style { bg: .Some(if online { l.good } else { l.t.subtle }), corners: .Circle })
             v.rect("dot", ui.Box { style: dot, w: fixed(8.0), h: fixed(8.0) })
             v.col("text", ui.Box {}) { mut v =>
                 one_line(mut v, "name", if s.name.len() > 0 { s.name } else { "Not logged in" }, 14.0, ui.FACE_MEDIUM, l.t.text)
                 one_line(mut v, "status", status_line(s.status), 12.0, ui.FACE_REGULAR, l.t.muted)
             }
+            small_button(mut v, l, "sound", "Sound", s.sound, Msg.Sound)
         }
     }
 }

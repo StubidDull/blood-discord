@@ -3,7 +3,9 @@ namespace blood_discord.voice
 
 @repr(transparent) @derive(Copy) pub struct DaveHandle { priv raw: u64 }
 
-pub extern service DaveLib {
+/// "Shareable" means that several threads may call it. That holds as long as each handle stays with
+/// one task, and here only the voice task has any.
+pub shareable extern service DaveLib {
     fn max_version() -> u32 = "bd_dave_max_version"
     fn new(self_id: u64) -> Option<DaveHandle> = "bd_dave_new"
     fn free(d: DaveHandle) = "bd_dave_free"

@@ -51,13 +51,14 @@ test "without an agreed key no sound is sent" {
     }
 }
 
-test "a call without end-to-end encryption stops the test" {
+test "a call without end-to-end encryption is refused" {
     provide { DaveLib } {
         let .Some(dave) = DaveLib.new(10) else { assert false; return }
         defer DaveLib.free(dave)
         let s = start(dave)
         s.on_text("{\"op\":21,\"d\":{\"transition_id\":1,\"protocol_version\":0}}", 0)
-        assert s.ended is .Some(_) && !s.can_send
+        if s.ended is .Some(stop) { assert !stop.retry } else { assert false }
+        assert !s.can_send
     }
 }
 
@@ -68,12 +69,79 @@ test "sound that arrives before its speaker is known is kept" {
         let s = start(dave)
         s.on_text(description(), 0)
         // Silence is never end-to-end encrypted, so it gets through without a group.
-        let packet = seal_packet(Vec.filled(32, 7u8), 1, 5, 960, 99, SILENCE)?
+        let packet = seal_packet(.Aes, Vec.filled(32, 7u8), 1, 5, 960, 99, SILENCE)?
         assert s.unpack(packet) is .None && s.counters.early == 1
         assert s.release_held().len() == 0
         s.on_text("{\"op\":5,\"d\":{\"user_id\":\"50\",\"ssrc\":99,\"speaking\":1}}", 0)
         let found = s.release_held()
         assert found.len() == 1 && found[0].user == 50 && found[0].sequence == 5
         assert s.release_held().len() == 0
+    }
+}
+
+test "a server without AES gets XChaCha20" {
+    provide { DaveLib } {
+        let .Some(dave) = DaveLib.new(10) else { assert false; return }
+        defer DaveLib.free(dave)
+        let s = start(dave)
+        s.on_text("{\"op\":2,\"d\":{\"ssrc\":77,\"ip\":\"203.0.113.9\",\"port\":5000,\"modes\":[\"old\",\"$XCHACHA_MODE\"]}}", 0)
+        s.select_protocol("198.51.100.1", 4000)
+        assert last_text(s).contains("\"mode\":\"$XCHACHA_MODE\"")
+        s.on_text("{\"op\":2,\"d\":{\"ssrc\":77,\"ip\":\"203.0.113.9\",\"port\":5000,\"modes\":[\"old\"]}}", 0)
+        assert s.ended is .Some(_)
+    }
+}
+
+test "a voice server that stops answering ends the call, and we may try again" {
+    provide { DaveLib } {
+        let .Some(dave) = DaveLib.new(10) else { assert false; return }
+        defer DaveLib.free(dave)
+        let s = start(dave)
+        s.on_text("{\"op\":8,\"d\":{\"heartbeat_interval\":1000}}", 0)
+        s.tick(1_000_000_000)
+        s.on_text("{\"op\":6,\"d\":{\"t\":1}}", 0)
+        s.tick(2_000_000_000)
+        assert s.ended is .None
+        s.tick(3_000_000_000)
+        if s.ended is .Some(stop) { assert stop.retry } else { assert false }
+    }
+}
+
+test "we know who is in the call" {
+    provide { DaveLib } {
+        let .Some(dave) = DaveLib.new(10) else { assert false; return }
+        defer DaveLib.free(dave)
+        let s = start(dave)
+        s.on_text("{\"op\":11,\"d\":{\"user_ids\":[\"50\",\"10\",\"51\"]}}", 0)
+        s.on_text("{\"op\":13,\"d\":{\"user_id\":\"50\"}}", 0)
+        assert s.others == [51] && s.gone == [50]
+    }
+}
+
+test "a call that isn't encrypted yet stays silent until it is" {
+    provide { DaveLib, crypto.awslc.Sys, crypto.awslc.Live } {
+        let .Some(dave) = DaveLib.new(10) else { assert false; return }
+        defer DaveLib.free(dave)
+        let s = start(dave)
+        s.on_text(description().replace("version\":1", "version\":0"), 0)
+        assert s.ended is .None && s.connected() && !s.can_send && s.pack([1u8, 2, 3]) is .None
+        assert last_text(s) != "binary 26"
+        s.on_text("{\"op\":24,\"d\":{\"transition_id\":1,\"epoch\":1,\"protocol_version\":1}}", 0)
+        assert last_text(s) == "binary 26"
+    }
+}
+
+test "sound without end-to-end encryption is refused, and counted as such" {
+    provide { DaveLib, crypto.awslc.Sys, crypto.awslc.Live } {
+        let .Some(dave) = DaveLib.new(10) else { assert false; return }
+        defer DaveLib.free(dave)
+        let s = start(dave)
+        s.on_text(description(), 0)
+        s.on_text("{\"op\":5,\"d\":{\"user_id\":\"50\",\"ssrc\":99,\"speaking\":1}}", 0)
+        let key = Vec.filled(32, 7u8)
+        assert s.unpack(seal_packet(.Aes, key, 1, 5, 960, 99, [0x78u8, 1, 2, 3, 4, 5, 6, 7])?) is .None
+        assert s.counters.unprotected == 1 && s.counters.before_group == 0
+        assert s.unpack(seal_packet(.Aes, key, 2, 6, 1920, 99, [0x78u8, 1, 2, 3, 4, 5, 0xFA, 0xFA])?) is .None
+        assert s.counters.unprotected == 1 && s.counters.before_group == 1 && s.counters.undecrypted == 0
     }
 }

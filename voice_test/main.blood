@@ -28,8 +28,10 @@ priv fn find_seat(mut conn: http.WsConn, mut g: blood_discord.net.Gateway) -> bl
     while g.me == 0 { serve_gateway(mut conn, mut g, 100 * MS)? }
     say("Logged in as ${g.bot_name}.")
     say("Waiting for you: join a voice channel on your server ...")
-    while g.seats.len() == 0 { serve_gateway(mut conn, mut g, 100 * MS)? }
-    g.seats[0]
+    loop {
+        if g.someone() is .Some(seat) { return seat }
+        serve_gateway(mut conn, mut g, 100 * MS)?
+    }
 }
 
 /// Asks Discord for the voice server.
@@ -135,7 +137,7 @@ priv fn call(mut main: http.WsConn, mut g: blood_discord.net.Gateway, seat: bloo
     let started = std.sys.Clock.now()
     let next_frame = started
     s.identify()
-    while g.seats.contains(seat) {
+    while g.still_there(seat) {
         serve_gateway(mut main, mut g, MS)?
         let now = std.sys.Clock.now()
         s.tick(now)
@@ -146,7 +148,7 @@ priv fn call(mut main: http.WsConn, mut g: blood_discord.net.Gateway, seat: bloo
             .Closed { code, reason } => fail blood_discord.net.Stop { why: "the voice server closed the connection (code $code $reason)" }
             .Nothing => {}
         }
-        if s.ended is .Some(why) { fail blood_discord.net.Stop { why: why.clone() } }
+        if s.ended is .Some(stop) { fail blood_discord.net.Stop { why: stop.why.clone() } }
         if !announced && now > started + 30_000 * MS { fail blood_discord.net.Stop { why: "no encryption key was agreed within 30 seconds" } }
 
         if server is .None {
@@ -204,7 +206,7 @@ priv fn call(mut main: http.WsConn, mut g: blood_discord.net.Gateway, seat: bloo
 
 priv fn print_counters(s: blood_discord.voice.Session) needs { std.sys.Stdio } {
     let c = s.counters
-    say("Packets: ${c.sent} sent, ${c.received} received, ${c.early} early, ${c.undecrypted} not decrypted (code ${c.last_problem}), ${c.unopened} not opened.")
+    say("Packets: ${c.sent} sent, ${c.received} received, ${c.early} early, ${c.before_group} from before we had the key, ${c.unprotected} refused because they were not end-to-end encrypted, ${c.undecrypted} not decrypted (code ${c.last_problem}), ${c.unopened} not opened.")
 }
 
 priv fn run(live: bool)
@@ -226,7 +228,7 @@ priv fn run(live: bool)
     defer blood_discord.voice.OpusLib.encoder_destroy(encoder)
     let audio: Option<blood_discord.voice.AudioHandle> = .None
     if live {
-        audio = blood_discord.voice.AudioLib.open()
+        audio = blood_discord.voice.AudioLib.open([], [])
         if audio is .None { fail blood_discord.net.Stop { why: "PipeWire could not open the microphone and speakers" } }
     }
     let fd = std.sys.Net.socket(std.sys.IpFamily.V4, std.sys.SockKind.Datagram)?

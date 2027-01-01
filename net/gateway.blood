@@ -13,11 +13,11 @@ pub const WITH_MESSAGES: u64 = 129 + 512 + 4096 + 32768
 /// Something that happened to a message, as Discord describes it.
 pub struct Event { pub name: str, pub data: std.json.Value }
 
-/// A person in a voice channel.
+/// A place in a voice channel.
 @derive(Copy, Eq, Show) pub struct Seat { pub user: u64, pub guild: u64, pub channel: u64 }
 
 /// What Discord gives us to open the voice connection.
-pub struct VoiceTicket { pub endpoint: str, pub token: std.Redacted<str> }
+pub struct VoiceTicket { pub guild: u64, pub endpoint: str, pub token: std.Redacted<str> }
 
 pub struct Gateway {
     priv token: std.Redacted<str>
@@ -30,7 +30,12 @@ pub struct Gateway {
     pub directory: Directory = Directory {}
     /// Set when `directory` changed. Whoever shows it sets this back.
     pub changed: bool = false
-    pub seats: Vec<Seat> = []
+    /// Everyone in a voice channel, including us.
+    pub people: Vec<Person> = []
+    /// Set when `people` changed. Whoever shows it sets this back.
+    pub people_changed: bool = false
+    /// Where Discord put us. Whoever reads it empties it.
+    pub own: Vec<OwnPlace> = []
     pub session_id: str = ""
     pub ticket: Option<VoiceTicket> = .None
     pub outbox: Vec<Outgoing> = []
@@ -62,17 +67,35 @@ pub fn Gateway.tick(mut g: Gateway, now: u64) {
     g.next_beat = now + g.beat_ns
 }
 
+/// Asks to join, change or leave a voice channel.
+pub fn Gateway.move_to(mut g: Gateway, m: Move) {
+    let channel = if m.channel == 0 { "null" } else { "\"${m.channel}\"" }
+    g.outbox.push(Outgoing.Text("{\"op\":4,\"d\":{\"guild_id\":\"${m.guild}\",\"channel_id\":$channel,\"self_mute\":${m.muted},\"self_deaf\":${m.deaf}}}"))
+}
+
 /// Asks to join `seat`'s voice channel.
 pub fn Gateway.join(mut g: Gateway, seat: Seat) {
     // Forget answers to an earlier request.
     g.session_id = ""
     g.ticket = .None
-    g.outbox.push(Outgoing.Text("{\"op\":4,\"d\":{\"guild_id\":\"${seat.guild}\",\"channel_id\":\"${seat.channel}\",\"self_mute\":false,\"self_deaf\":false}}"))
+    g.move_to(Move { guild: seat.guild, channel: seat.channel, muted: false, deaf: false })
 }
 
 /// Asks to leave the voice channel.
-pub fn Gateway.leave(mut g: Gateway, guild: u64) {
-    g.outbox.push(Outgoing.Text("{\"op\":4,\"d\":{\"guild_id\":\"$guild\",\"channel_id\":null,\"self_mute\":false,\"self_deaf\":false}}"))
+pub fn Gateway.leave(mut g: Gateway, guild: u64) { g.move_to(Move { guild, channel: 0, muted: false, deaf: false }) }
+
+/// A person other than us in a voice channel, for the voice test.
+pub fn Gateway.someone(g: Gateway) -> Option<Seat> {
+    if g.people.find({ p => !p.bot && p.user != g.me }) is .Some(p) {
+        .Some(Seat { user: p.user, guild: p.guild, channel: p.channel })
+    } else {
+        .None
+    }
+}
+
+/// Whether that person is still in the same channel.
+pub fn Gateway.still_there(g: Gateway, seat: Seat) -> bool {
+    g.people.find({ p => p.user == seat.user && p.guild == seat.guild && p.channel == seat.channel }) is .Some(_)
 }
 
 priv fn Gateway.identify(mut g: Gateway) {
@@ -80,24 +103,59 @@ priv fn Gateway.identify(mut g: Gateway) {
     g.outbox.push(Outgoing.Text("{\"op\":2,\"d\":{\"token\":$token,\"intents\":${g.intents},\"properties\":{\"os\":\"linux\",\"browser\":\"blood_discord\",\"device\":\"blood_discord\"}}}"))
 }
 
-priv fn is_bot(state: std.json.Value) -> bool {
-    let .Some(member) = state.get_view("member") else { return false }
-    let .Some(user) = member.get_view("user") else { return false }
-    let .Some(bot) = user.get_view("bot") else { return false }
-    bot.as_bool() ?? false
+priv fn flag(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false }
 }
 
-/// Remembers where someone is now. Channel 0 means: in none.
+/// Fills in name and picture from a description of a member.
+priv fn describe(mut p: Person, member: std.json.Value) {
+    let .Some(user) = member.get_view("user") else { return }
+    let nick = text_at(member, "nick")
+    p.name = if nick.len() > 0 { nick } else { display_name(user) }
+    p.avatar = avatar_url(user)
+    p.bot = flag(user, "bot")
+}
+
+/// Remembers where someone is now.
 priv fn Gateway.place(mut g: Gateway, state: std.json.Value, guild: u64) {
     let user = id_at(state, "user_id")
     let channel = id_at(state, "channel_id")
     if user == g.me {
         g.session_id = text_at(state, "session_id")
+        g.own.push(OwnPlace { guild, channel, session_id: g.session_id.clone() })
+    }
+    g.people_changed = true
+    let known = g.people.find_index { p => p.user == user && p.guild == guild }
+    if channel == 0 {
+        g.people.retain { p => p.user != user || p.guild != guild }
         return
     }
-    if is_bot(state) { return }
-    g.seats.retain { s => s.user != user || s.guild != guild }
-    if channel != 0 { g.seats.push(Seat { user, guild, channel }) }
+    let p = if known is .Some(at) { g.people.get_cloned(at) ?? Person { user, guild, channel } } else { Person { user, guild, channel } }
+    p.channel = channel
+    p.muted = flag(state, "self_mute") || flag(state, "mute")
+    p.deaf = flag(state, "self_deaf") || flag(state, "deaf")
+    if state.get_view("member") is .Some(member) { describe(mut p, member) }
+    if known is .Some(at) { g.people[at] = p } else { g.people.push(p) }
+}
+
+/// Everyone who is in a voice channel when we arrive. Names come in a separate list.
+priv fn Gateway.seat_all(mut g: Gateway, d: std.json.Value) {
+    let guild = id_at(d, "id")
+    g.people.retain { p => p.guild != guild }
+    g.people_changed = true
+    if d.get_view("voice_states") is .Some(states) {
+        for i in 0..states.len() {
+            if states.at_view(i) is .Some(s) { g.place(s, guild) }
+        }
+    }
+    if d.get_view("members") is .Some(members) {
+        for i in 0..members.len() {
+            let .Some(m) = members.at_view(i) else { continue }
+            let .Some(user) = m.get_view("user") else { continue }
+            let id = id_at(user, "id")
+            if g.people.find_index({ p => p.user == id && p.guild == guild }) is .Some(at) { describe(mut g.people[at], m) }
+        }
+    }
 }
 
 priv fn Gateway.on_event(mut g: Gateway, name: str, d: std.json.Value) {
@@ -109,19 +167,17 @@ priv fn Gateway.on_event(mut g: Gateway, name: str, d: std.json.Value) {
                 g.bot_name = text_at(user, "username")
             }
         }
-        "GUILD_CREATE" => {
+        "GUILD_CREATE" => g.seat_all(d)
+        "GUILD_DELETE" => {
             let guild = id_at(d, "id")
-            if d.get_view("voice_states") is .Some(states) {
-                for i in 0..states.len() {
-                    if states.at_view(i) is .Some(s) { g.place(s, guild) }
-                }
-            }
+            g.people.retain { p => p.guild != guild }
+            g.people_changed = true
         }
         "VOICE_STATE_UPDATE" => g.place(d, id_at(d, "guild_id"))
         "VOICE_SERVER_UPDATE" => {
             let endpoint = text_at(d, "endpoint")
             if endpoint.len() > 0 {
-                g.ticket = .Some(VoiceTicket { endpoint, token: std.Redacted.new(text_at(d, "token")) })
+                g.ticket = .Some(VoiceTicket { guild: id_at(d, "guild_id"), endpoint, token: std.Redacted.new(text_at(d, "token")) })
             }
         }
         "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => {

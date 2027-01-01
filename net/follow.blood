@@ -28,9 +28,16 @@ pub enum News {
     NotSent { tag: str, why: str }
     Picture { url: str, w: u64, h: u64, rgba: Vec<u8> }
     NoPicture(str)
+    /// Everyone who is in a voice channel.
+    People(Vec<Person>)
+    /// The call we are in, or were in last.
+    Call { guild: u64, channel: u64, state: CallState }
+    /// Who is speaking right now.
+    Talking(Vec<u64>)
+    Devices { mics: Vec<Device>, speakers: Vec<Device> }
 }
 
-priv const LOOK_NS: u64 = 200_000_000
+priv const LOOK_NS: u64 = 100_000_000
 priv const FIRST_WAIT: u64 = 5
 priv const LONGEST_WAIT: u64 = 300
 
@@ -59,8 +66,17 @@ priv fn deliver(news: std.sync.Channel<News>, e: Event, me: u64) needs { std.sys
     }
 }
 
+/// Passes on what the voice task needs to know, and what it wants.
+priv fn serve_calls(mut g: Gateway, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>) {
+    for x in std.mem.take(mut g.own) {
+        let _ = voice.try_send(Order.Own { guild: x.guild, channel: x.channel, session_id: x.session_id.clone() })
+    }
+    if std.mem.take(mut g.ticket) is .Some(ticket) { let _ = voice.try_send(Order.Ticket { guild: ticket.guild, ticket }) }
+    while moves.try_recv() is .Ok(m) { g.move_to(m) }
+}
+
 /// One connection, from login until it ends. Sets `online` once Discord accepted the login.
-priv fn session(news: std.sync.Channel<News>, stop: std.tasks.CancelToken, mut online: bool)
+priv fn session(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>, stop: std.tasks.CancelToken, mut online: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls }
     fails { Stop } {
     let g = Gateway.new(load_bot_token()?)
@@ -75,9 +91,15 @@ priv fn session(news: std.sync.Channel<News>, stop: std.tasks.CancelToken, mut o
             .Text(t) => g.on_text(t, std.sys.Clock.now())
             .Closed { code, reason } => fail closed_by_discord(code, reason)
             .Binary(_) => {}
-            .Nothing => if g.changed {
-                g.changed = false
-                tell(news, News.Servers(g.directory.servers()))
+            .Nothing => {
+                if g.changed {
+                    g.changed = false
+                    tell(news, News.Servers(g.directory.servers()))
+                }
+                if g.people_changed {
+                    g.people_changed = false
+                    tell(news, News.People(g.people.clone()))
+                }
             }
         }
         for e in std.mem.take(mut g.mail) { deliver(news, e, g.me) }
@@ -86,29 +108,34 @@ priv fn session(news: std.sync.Channel<News>, stop: std.tasks.CancelToken, mut o
             online = true
             tell(news, News.Me { id: g.me, name: g.bot_name.clone() })
             tell(news, News.Status(Status.Online))
+            // Wishes from before this login are out of date. The voice task repeats them.
+            while moves.try_recv() is .Ok(_) {}
+            let _ = voice.try_send(Order.Online { me: g.me })
         }
+        if online { serve_calls(mut g, voice, moves) }
     }
 }
 
 /// Stays connected until the task around it is cancelled or trying again makes no sense.
-pub fn follow(news: std.sync.Channel<News>)
+pub fn follow(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls } {
     // The inner scope gives us a token that tells when the outer one is cancelled.
-    scope { keep_going(news, std.tasks.scope_token()) }
+    scope { keep_going(news, voice, moves, std.tasks.scope_token()) }
 }
 
-priv fn keep_going(news: std.sync.Channel<News>, stop: std.tasks.CancelToken)
+priv fn keep_going(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>, stop: std.tasks.CancelToken)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls } {
     let wait: u64 = 0
     while !stop.is_cancelled() {
         tell(news, News.Status(Status.Connecting))
         let online = false
         let problem = try {
-            session(news, stop, mut online)?
+            session(news, voice, moves, stop, mut online)?
             return
         } catch {
             Stop { why, retry } => Stop { why, retry }
         }
+        let _ = voice.try_send(Order.Offline)
         if !problem.retry {
             tell(news, News.Status(Status.Stopped { why: problem.why.clone() }))
             return
