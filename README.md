@@ -16,9 +16,22 @@ Unofficial: use it only with a spare account.
     ./build.sh
     ./blood_discord
 
+It logs in with the bot token from KWallet (see "Voice test", steps 1 to 3) and shows the
+servers and channels that bot can see. The direct messages are made-up examples, because
+Discord gives bots no list of them. No user account is used yet.
+
+If the connection drops, it tries again after 5 seconds, then 10, 20 and so on up to 5 minutes.
+With a wrong token it stops and says so.
+
 Exit code 0 means it closed normally, 2 means the window could not open.
 If you move the project folder, run `./build.sh` again: the program remembers
 where the graphics library is.
+
+Known gaps:
+
+- Emoji are blank and some scripts (for example Japanese and Arabic) show as boxes. Blood's
+  text drawing on Linux can't paint Fedora's emoji font and uses only one spare font.
+- Server pictures are not loaded yet; the initials stand in for them.
 
 ## Voice test (stage 2)
 
@@ -61,6 +74,6 @@ https://github.com/discord/libdave/releases/tag/v1.3.0/cpp
 
 1. Empty window (works)
 2. Voice test with an official bot (works)
-3. Login, servers, channels, DMs
+3. Servers, channels, DMs (works with the bot; login with a user account is still missing)
 4. Messages, images, notifications
 5. Voice in the app

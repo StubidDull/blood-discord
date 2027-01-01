@@ -9,19 +9,6 @@ priv const FRAME_NS: u64 = 20 * MS
 
 priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
-/// Reads the bot token from KWallet. It is never printed or written anywhere.
-priv fn load_token() -> std.Redacted<str> needs { std.sys.Process } fails { blood_discord.net.Stop } {
-    let cmd = std.sys.command("secret-tool")
-    cmd.args = ["lookup", "app", "blood-discord", "kind", "bot-token"]
-    let out = std.sys.Process.run(cmd) catch {
-        std.sys.IoError { .. } => fail blood_discord.net.Stop { why: "could not start secret-tool" }
-        std.sys.Nonzero { .. } => fail blood_discord.net.Stop { why: "no bot token in KWallet yet (see README, \"Voice test\")" }
-    }
-    let token = out.stdout.trim()
-    if token.len() == 0 { fail blood_discord.net.Stop { why: "the stored bot token is empty" } }
-    std.Redacted.new(token)
-}
-
 /// Sends what is due on the main connection and handles at most one message.
 priv fn serve_gateway(mut conn: http.WsConn, mut g: blood_discord.net.Gateway, wait_ns: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { blood_discord.net.Stop } {
@@ -29,7 +16,7 @@ priv fn serve_gateway(mut conn: http.WsConn, mut g: blood_discord.net.Gateway, w
     blood_discord.net.send_all(mut conn, mut g.outbox)?
     match blood_discord.net.poll(mut conn, wait_ns)? {
         .Text(t) => g.on_text(t, std.sys.Clock.now())
-        .Closed { code, reason } => fail blood_discord.net.Stop { why: blood_discord.net.close_reason(code, reason) }
+        .Closed { code, reason } => fail blood_discord.net.closed_by_discord(code, reason)
         .Nothing | .Binary(_) => {}
     }
     if g.ended is .Some(why) { fail blood_discord.net.Stop { why: why.clone() } }
@@ -223,7 +210,7 @@ priv fn print_counters(s: blood_discord.voice.Session) needs { std.sys.Stdio } {
 priv fn run(live: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto, blood_discord.voice.DaveLib, blood_discord.voice.OpusLib, blood_discord.voice.AudioLib }
     fails { blood_discord.net.Stop, std.sys.IoError } {
-    let g = blood_discord.net.Gateway.new(load_token()?)
+    let g = blood_discord.net.Gateway.new(blood_discord.net.load_bot_token()?)
     say("Connecting to Discord ...")
     let main = blood_discord.net.open(blood_discord.net.GATEWAY_URL)?
     defer http.WsConn.close(move main, http.WsClose.normal(), 2000)
@@ -269,7 +256,7 @@ pub fn main() -> u8 {
             run(live)?
             0
         } catch {
-            blood_discord.net.Stop { why } => { say("Stopped: $why"); 1 }
+            blood_discord.net.Stop { why, .. } => { say("Stopped: $why"); 1 }
             std.sys.IoError { kind, .. } => { say("System problem: ${std.text.show(kind)}"); 1 }
         }
     }

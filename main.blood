@@ -3,26 +3,133 @@ namespace blood_discord
 /// The text in the window's title bar.
 pub fn title() -> str { "Blood Discord" }
 
-/// Things the user can do. Nothing yet: stage 1 is only an empty window.
-@derive(Copy, Eq) pub enum Msg { Noop }
+/// Which list is open on the left.
+@derive(Copy, Eq, Show) pub enum Place { Dms, Server(u64) }
 
-/// Everything the app remembers while it runs.
-@derive(Copy) pub struct State {}
-
-/// Describes what the window shows. For now only a dark background.
-pub fn draw(_s: State, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let background = v.style(ui.Style { bg: .Some(t.bg) })
-    v.col("root", ui.Box { h: .Fill, style: background }) { mut _v => }
+/// Things that can happen in the window.
+pub enum Msg {
+    Open(Place)
+    /// Pick a channel or conversation.
+    Pick(u64)
+    /// Open or close a category.
+    Fold(u64)
+    News(blood_discord.net.News)
 }
 
-/// Reacts to messages from the window.
-pub fn on(mut _s: State, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    move cmds
+/// Everything the window remembers while it runs.
+pub struct State {
+    pub status: blood_discord.net.Status = blood_discord.net.Status.Connecting
+    pub name: str = ""
+    pub servers: Vec<blood_discord.net.Server> = []
+    pub dms: Vec<Dm> = []
+    pub place: Place = Place.Dms
+    /// The open channel or conversation. 0 means none.
+    pub picked: u64 = 0
+    /// Closed categories.
+    pub folded: Vec<u64> = []
+    /// Whether the user has chosen a place already. Until then we open the first server for them.
+    pub chosen: bool = false
+}
+
+/// The open server, if one is open.
+pub fn State.server(s: State) -> Option<blood_discord.net.Server> {
+    match s.place {
+        .Dms => .None
+        .Server(id) => s.servers.find { x => x.id == id }
+    }
+}
+
+/// The open channel, if one is open.
+pub fn State.channel(s: State) -> Option<blood_discord.net.Channel> {
+    let .Some(server) = s.server() else { return .None }
+    for c in server.categories {
+        if c.channels.find({ x => x.id == s.picked }) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+/// Opens `place` with its first text channel.
+priv fn State.open(mut s: State, place: Place) {
+    s.place = place
+    s.picked = 0
+    let .Some(server) = s.server() else { return }
+    for c in server.categories {
+        for x in c.channels {
+            if s.picked == 0 && (x.kind == .Text || x.kind == .Announcement) { s.picked = x.id }
+        }
+    }
+}
+
+/// Takes in news from the connection.
+pub fn State.learn(mut s: State, move news: blood_discord.net.News) {
+    match news {
+        .Status(x) => s.status = x
+        .Name(x) => s.name = x
+        .Servers(list) => {
+            s.servers = list
+            let gone = s.place != Place.Dms && s.server() is .None
+            if gone || (!s.chosen && s.place == Place.Dms) {
+                s.open(if s.servers.len() > 0 { Place.Server(s.servers[0].id) } else { Place.Dms })
+            } else if s.place != Place.Dms && s.channel() is .None {
+                // The open channel was deleted or hidden.
+                let place = s.place
+                s.open(place)
+            }
+        }
+    }
+}
+
+/// Reacts to something that happened.
+pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Open(place) => {
+            s.chosen = true
+            if s.place != place { s.open(place) }
+        }
+        .Pick(id) => s.picked = id
+        .Fold(id) => {
+            if s.folded.contains(id) { s.folded.retain({ x => x != id }) } else { s.folded.push(id) }
+        }
+        .News(x) => s.learn(x)
+    }
+}
+
+/// How often the window looks for news from the connection.
+priv const LOOK_MS: u64 = 50
+
+/// Shows the window until it closes.
+priv fn show(news: std.sync.Channel<blood_discord.net.News>) -> u8 needs { ui.WindowHost } {
+    let s = State { dms: example_dms() }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(LOOK_MS)
+    let size = ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1100.0, h: 720.0 }, min: .Some(ui.Size { w: 640.0, h: 400.0 }) }
+    }
+    while r.next(mut s, { _s, mut sh => sh.window_with(ui.app.MAIN, title(), size) }, { _id, s, mut v => draw(s, mut v) }, on) {
+        if r.has_open_error(ui.app.MAIN) { return 2 }
+        while news.try_recv() is .Ok(item) {
+            let _ = r.send(mut s, ui.app.MAIN, Msg.News(item), on)
+        }
+    }
+    0
 }
 
 /// Opens the window and waits until it closes.
 /// Exit code 0: closed normally. Exit code 2: the window could not open.
 pub fn main() -> u8 {
-    provide { ui.WindowHost } { ui.run(title(), 1100.0, 720.0, State {}, draw, on) }
+    provide {
+        ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup,
+        tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live
+    } {
+        let news = std.sync.Channel.new<blood_discord.net.News>(0)
+        let code: u8 = 0
+        scope {
+            let link = fork { blood_discord.net.follow(news) }
+            code = show(news)
+            std.tasks.Task.cancel(move link)
+        }
+        std.sync.Channel.release(move news)
+        code
+    }
 }

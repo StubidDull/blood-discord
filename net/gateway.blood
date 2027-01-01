@@ -1,4 +1,4 @@
-/// The main connection to Discord, as far as the voice test needs it: log in as a bot, see who
+/// The main connection to Discord: log in as a bot, keep track of servers and channels, see who
 /// is in which voice channel, and ask to join one.
 /// These functions only change `Gateway` and fill its `outbox`; they never touch the network.
 namespace blood_discord.net
@@ -17,6 +17,9 @@ pub struct Gateway {
     priv token: std.Redacted<str>
     pub me: u64 = 0
     pub bot_name: str = ""
+    pub directory: Directory = Directory {}
+    /// Set when `directory` changed. Whoever shows it sets this back.
+    pub changed: bool = false
     pub seats: Vec<Seat> = []
     pub session_id: str = ""
     pub ticket: Option<VoiceTicket> = .None
@@ -26,6 +29,8 @@ pub struct Gateway {
     priv last_seq: Option<u64> = .None
     priv beat_ns: u64 = 0
     priv next_beat: u64 = 0
+    /// Discord has not answered our last "I'm still here" yet.
+    priv unanswered: bool = false
 }
 
 pub fn Gateway.new(move token: std.Redacted<str>) -> Gateway { Gateway { token } }
@@ -38,7 +43,12 @@ priv fn Gateway.beat(mut g: Gateway) {
 /// Sends the regular "I'm still here" when it is due.
 pub fn Gateway.tick(mut g: Gateway, now: u64) {
     if g.beat_ns == 0 || now < g.next_beat { return }
+    if g.unanswered {
+        g.ended = .Some("Discord stopped answering.")
+        return
+    }
     g.beat()
+    g.unanswered = true
     g.next_beat = now + g.beat_ns
 }
 
@@ -81,6 +91,7 @@ priv fn Gateway.place(mut g: Gateway, state: std.json.Value, guild: u64) {
 }
 
 priv fn Gateway.on_event(mut g: Gateway, name: str, d: std.json.Value) {
+    if g.directory.on_event(name, d) { g.changed = true }
     match name {
         "READY" => {
             if d.get_view("user") is .Some(user) {
@@ -119,8 +130,8 @@ pub fn Gateway.on_text(mut g: Gateway, message: str, now: u64) {
     match number_at(v, "op") ?? 99 {
         0 => if v.get_view("d") is .Some(d) { g.on_event(text_at(v, "t"), d) }
         1 => g.beat()
-        7 => g.ended = .Some("Discord asked us to reconnect. Please start the test again.")
-        9 => g.ended = .Some("Discord refused the session. Please wait a minute and start again.")
+        7 => g.ended = .Some("Discord asked us to reconnect.")
+        9 => g.ended = .Some("Discord refused the session.")
         10 => {
             if v.get_view("d") is .Some(d) {
                 g.beat_ns = (number_at(d, "heartbeat_interval") ?? 41250) * 1_000_000
@@ -129,15 +140,19 @@ pub fn Gateway.on_text(mut g: Gateway, message: str, now: u64) {
             }
             g.identify()
         }
+        11 => g.unanswered = false
         _ => {}
     }
 }
 
-/// Explains why Discord closed the main connection.
-pub fn close_reason(code: u16, reason: str) -> str {
-    match code {
+/// Why Discord closed the main connection, and whether trying again can help.
+pub fn closed_by_discord(code: u16, reason: str) -> Stop {
+    let why = match code {
         4004 => "Discord did not accept the bot token. Store it again (see README)."
         4013 | 4014 => "Discord did not accept the requested bot permissions."
-        _ => "Discord closed the connection (code $code $reason)"
+        0 => "The connection was lost."
+        _ => "Discord closed the connection (code $code $reason)."
     }
+    // https://docs.discord.com/developers/topics/opcodes-and-status-codes
+    Stop { why, retry: code != 4004 && !(code >= 4010 && code <= 4014) }
 }

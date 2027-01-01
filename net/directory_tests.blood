@@ -1,0 +1,72 @@
+namespace blood_discord.net
+
+/// Sends one event to `d`. `json` uses ' instead of ", to keep the tests readable.
+fn feed(mut d: Directory, name: str, json: str) -> bool fails { std.json.Bad } {
+    d.on_event(name, std.json.Value.parse(json.replace("'", "\""))?)
+}
+
+/// What the account sees, as text: "Category: channel channel | ...".
+fn seen(d: Directory) -> str {
+    let out = ""
+    for s in d.servers() {
+        out.push("[${s.name}]")
+        for c in s.categories {
+            out.push(" ${c.name}:")
+            for x in c.channels { out.push(" ${x.name}") }
+        }
+    }
+    out
+}
+
+/// A server where everybody may look (1024), we are user 10 and have role 70.
+fn server(channels: str, everyone: str = "1024", role: str = "0", owner: str = "99") -> str {
+    "{'id':'20','name':'Home','owner_id':'$owner','roles':[{'id':'20','permissions':'$everyone'},{'id':'70','permissions':'$role'},{'id':'71','permissions':'8'}],'members':[{'user':{'id':'11'},'roles':['71']},{'user':{'id':'10'},'roles':['70']}],'channels':[$channels]}"
+}
+
+fn start(json: str) -> Directory fails { std.json.Bad } {
+    let d = Directory {}
+    let _ = feed(mut d, "READY", "{'user':{'id':'10'}}")?
+    let _ = feed(mut d, "GUILD_CREATE", json)?
+    d
+}
+
+test "channels come in Discord's order" {
+    let d = start(server("{'id':'1','type':4,'name':'Late','position':1},{'id':'2','type':4,'name':'Early','position':0},{'id':'3','type':2,'name':'voice','position':0,'parent_id':'2'},{'id':'4','type':0,'name':'b','position':1,'parent_id':'2'},{'id':'5','type':5,'name':'a','position':0,'parent_id':'2'},{'id':'6','type':15,'name':'forum','position':0,'parent_id':'1'},{'id':'7','type':0,'name':'top','position':5,'parent_id':null},{'id':'8','type':4,'name':'Empty','position':2}"))?
+    assert seen(d) == "[Home] : top Early: a b voice Late: forum"
+}
+
+test "only channels this account may see are listed" {
+    let everyone_out = "{'id':'20','type':0,'allow':'0','deny':'1024'}"
+    // 1: closed to all. 2: closed, but open for our role. 3: open for our role, but closed for us.
+    // 4: closed for a role we don't have. 5: marked as hidden by Discord. 6: closed, open for us.
+    let channels = "{'id':'1','type':0,'name':'closed','permission_overwrites':[$everyone_out]},{'id':'2','type':0,'name':'role','permission_overwrites':[{'id':'70','type':0,'allow':'1024','deny':'0'},$everyone_out]},{'id':'3','type':0,'name':'notme','permission_overwrites':[{'id':'10','type':1,'allow':'0','deny':'1024'},{'id':'70','type':0,'allow':'1024','deny':'0'}]},{'id':'4','type':0,'name':'other','permission_overwrites':[{'id':'71','type':0,'allow':'0','deny':'1024'}]},{'id':'5','type':0,'name':'flagged','flags':131072},{'id':'6','type':0,'name':'me','permission_overwrites':[{'id':'10','type':1,'allow':'1024','deny':'0'},$everyone_out]}"
+    assert seen(start(server(channels))?) == "[Home] : role other me"
+    // Nobody may look unless a role says so.
+    assert seen(start(server(channels, "0", "0", "99"))?) == "[Home] : role me"
+    // Administrators and the owner see everything Discord doesn't hide.
+    assert seen(start(server(channels, "1024", "8", "99"))?) == "[Home] : closed role notme other me"
+    assert seen(start(server(channels, "1024", "0", "10"))?) == "[Home] : closed role notme other me"
+}
+
+test "changes on the server show up" {
+    let d = start(server("{'id':'1','type':0,'name':'one'}"))?
+    assert feed(mut d, "CHANNEL_CREATE", "{'id':'2','guild_id':'20','type':0,'name':'two','position':1}")?
+    assert feed(mut d, "CHANNEL_UPDATE", "{'id':'1','guild_id':'20','type':0,'name':'uno'}")?
+    assert feed(mut d, "GUILD_UPDATE", "{'id':'20','name':'New','owner_id':'99'}")?
+    assert seen(d) == "[New] : uno two"
+    assert feed(mut d, "CHANNEL_DELETE", "{'id':'1','guild_id':'20','type':0}")?
+    assert seen(d) == "[New] : two"
+    // Everybody loses the right to look, then our role gets it, then we lose the role.
+    assert feed(mut d, "GUILD_ROLE_UPDATE", "{'guild_id':'20','role':{'id':'20','permissions':'0'}}")?
+    assert seen(d) == "[New]"
+    assert feed(mut d, "GUILD_ROLE_UPDATE", "{'guild_id':'20','role':{'id':'70','permissions':'1024'}}")?
+    assert seen(d) == "[New] : two"
+    assert !feed(mut d, "GUILD_MEMBER_UPDATE", "{'guild_id':'20','user':{'id':'11'},'roles':[]}")?
+    assert feed(mut d, "GUILD_MEMBER_UPDATE", "{'guild_id':'20','user':{'id':'10'},'roles':[]}")?
+    assert seen(d) == "[New]"
+    // An outage is not the same as leaving.
+    assert !feed(mut d, "GUILD_DELETE", "{'id':'20','unavailable':true}")?
+    assert d.servers().len() == 1
+    assert feed(mut d, "GUILD_DELETE", "{'id':'20'}")?
+    assert d.servers().len() == 0
+}

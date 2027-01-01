@@ -1,9 +1,82 @@
 namespace blood_discord
 
-test "the empty window draws without a real screen" {
-    let s = State {}
-    let w = ui.Scene.open<Msg>(64, 1100.0, 720.0)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    assert title() == "Blood Discord"
+/// A server with a text channel (1), a category (9) holding a voice channel (2), and a forum (3).
+fn example_server(id: u64) -> blood_discord.net.Server {
+    blood_discord.net.Server {
+        id
+        name: "Test Server"
+        categories: [
+            blood_discord.net.Category { id: 0, name: "", channels: [blood_discord.net.Channel { id: 1, name: "general", kind: .Text }] }
+            blood_discord.net.Category {
+                id: 9, name: "Talking"
+                channels: [
+                    blood_discord.net.Channel { id: 2, name: "Lounge", kind: .Voice }
+                    blood_discord.net.Channel { id: 3, name: "ideas", kind: .Forum }
+                ]
+            }
+        ]
+    }
+}
+
+fn hear(mut s: State, move news: blood_discord.net.News) { s.learn(news) }
+
+/// Clicks the thing with this key and lets the window react.
+fn click(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id }, draw) { mut s, move msg, move cmds =>
+        on(mut s, msg, mut cmds)
+        cmds
+    }
+}
+
+test "clicking opens servers, channels, categories and conversations" {
+    let s = State { dms: example_dms() }
+    hear(mut s, .Servers([example_server(20), example_server(30)]))
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    let root = ui.key("root")
+    let servers = root.child("rail").child("servers")
+    click(mut w, mut s, servers.child("s30").child("face"))
+    assert s.place == Place.Server(30) && s.picked == 1
+    let list = root.child("side").child("list30")
+    click(mut w, mut s, list.child("c2"))
+    assert s.picked == 2
+    click(mut w, mut s, list.child("h9"))
+    assert s.folded == [9]
+    click(mut w, mut s, list.child("h9"))
+    assert s.folded.is_empty()
+    click(mut w, mut s, root.child("rail").child("dms").child("face"))
+    assert s.place == Place.Dms && s.picked == 0
+    click(mut w, mut s, root.child("side").child("list").child("d3"))
+    assert s.picked == 3
+}
+
+test "losing the connection keeps the channels" {
+    let s = State { dms: example_dms() }
+    hear(mut s, .Servers([example_server(20)]))
+    hear(mut s, .Status(.Waiting { why: "x", seconds: 5 }))
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    click(mut w, mut s, ui.key("root").child("side").child("list20").child("c2"))
+    assert s.picked == 2
+}
+
+test "the first server opens by itself, and a deleted one closes" {
+    let s = State { dms: example_dms() }
+    hear(mut s, .Servers([example_server(20), example_server(30)]))
+    assert s.place == Place.Server(20) && s.picked == 1
+    hear(mut s, .Servers([example_server(30)]))
+    assert s.place == Place.Server(30)
+    hear(mut s, .Servers([]))
+    assert s.place == Place.Dms
+}
+
+test "a server arriving later does not pull the user away" {
+    let s = State { dms: example_dms(), chosen: true, picked: 2 }
+    hear(mut s, .Servers([example_server(20)]))
+    assert s.place == Place.Dms && s.picked == 2
+}
+
+test "servers and people without a picture get initials" {
+    assert initials("Test Server Three") == "TS"
+    assert initials("zoë  ✨ x") == "Z✨"
+    assert initials("") == ""
 }

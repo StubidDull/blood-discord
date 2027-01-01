@@ -14,7 +14,8 @@ pub enum Incoming {
 }
 
 /// Why we had to stop, in words. Never holds message contents, because those can be secret.
-@derive(Show) pub struct Stop { pub why: str }
+/// `retry` is false when trying again can't help, for example with a wrong token.
+@derive(Show) pub struct Stop { pub why: str, pub retry: bool = true }
 
 priv fn closed(c: http.WsClosed) -> Incoming {
     match c {
@@ -31,7 +32,7 @@ pub fn open(url: str) -> http.WsConn
     let big: u64 = 32 * 1024 * 1024
     let client = http.WsClientConfig { max_frame_bytes: big, max_message_bytes: big }
     http.WsConn.connect(url, [], .None, http.WsDialConfig { client }) catch {
-        e => fail Stop { why: "could not connect: $e" }
+        e => fail Stop { why: "Could not reach Discord ($e)." }
     }
 }
 
@@ -40,7 +41,7 @@ pub fn poll(mut conn: http.WsConn, wait_ns: u64) -> Incoming
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Stop } {
     let event = conn.next_event(std.sys.Clock.now() + wait_ns) catch {
         http.WsConnError.Transport(http.FetchError.Timeout) => return Incoming.Nothing
-        e => fail Stop { why: "$e" }
+        e => fail Stop { why: "The connection broke ($e)." }
     }
     match move event {
         .Some(http.WsEvent.Message(http.WsMessage.Text(t))) => Incoming.Text(t)
@@ -63,7 +64,7 @@ pub fn send_all(mut conn: http.WsConn, mut outbox: Vec<Outgoing>)
             }
             true
         } catch {
-            e => fail Stop { why: "could not send: $e" }
+            e => fail Stop { why: "Sending failed ($e)." }
         }
         let _ = sent
     }

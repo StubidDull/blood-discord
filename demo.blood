@@ -1,0 +1,16 @@
+namespace blood_discord
+
+/// A conversation in the list of direct messages.
+@derive(Eq, Show) pub struct Dm { pub id: u64, pub name: str, pub people: u64 }
+
+/// Made-up conversations. Discord gives bots no list of direct messages, so until a user account
+/// is connected these show what the list will look like.
+pub fn example_dms() -> Vec<Dm> {
+    [
+        Dm { id: 1, name: "Mara", people: 1 }
+        Dm { id: 2, name: "Jonas Weber", people: 1 }
+        Dm { id: 3, name: "Film night", people: 4 }
+        Dm { id: 4, name: "A group whose name is far too long to fit into this narrow column", people: 7 }
+        Dm { id: 5, name: "Zoë ✨", people: 1 }
+    ]
+}
