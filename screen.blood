@@ -1,64 +1,32 @@
 /// What the window looks like. Nothing here changes the state.
 namespace blood_discord
 
-/// The colors: the neutral dark theme, in layers that get lighter towards the conversation.
-pub struct Look { pub t: ui.Theme, pub main: ui.Color, pub hover: ui.Color, pub active: ui.Color, pub bad: ui.Color, pub good: ui.Color }
+/// The widths of the two columns on the left.
+priv const RAIL: f32 = 72.0
+priv const SIDE: f32 = 276.0
 
-priv fn look() -> Look {
-    Look {
-        t: ui.Theme.dark()
-        main: ui.Color.from_rgb(0x1f1f23, 1.0)
-        hover: ui.Color.from_rgb(0x232327, 1.0)
-        active: ui.Color.from_rgb(0x2e2e33, 1.0)
-        bad: ui.Color.from_rgb(0xf87171, 1.0)
-        good: ui.Color.from_rgb(0x4ade80, 1.0)
-    }
-}
-
-pub fn font(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
-    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
-}
-
-/// One line of text. If it is too long it ends in "...", because the fixed height leaves no room
-/// for a second line.
-pub fn one_line(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
-    v.text_box(key, text, .Fill, fixed(size * 1.45), font(mut v, size, face, color))
-}
-
-pub fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
-
-/// The first letters of the first two words, for servers and people without a picture.
-pub fn initials(name: str) -> str {
-    let out = ""
-    let words: u64 = 0
-    for word in name.split(" ") {
-        if word.len() == 0 || words == 2 { continue }
-        std.text.push_char(mut out, std.text.decode_char(word, 0).c)
-        words += 1
-    }
-    std.text.upper(out)
-}
-
-/// One round button in the left bar.
-priv fn rail_button(s: State, mut v: ui.View<Msg>, l: Look, key: str, text: str, icon: str, place: Place, unread: bool) {
+/// One button in the left bar, with a white mark beside it: long for the open place, short for news.
+priv fn rail_button(s: State, mut v: ui.View<Msg>, l: Look, key: str, name: str, picture: str, place: Place, unread: bool) {
     let open = s.place == place
-    v.row(key, ui.Box { h: fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
-        let mark = v.style(ui.Style { bg: .Some(if open { l.t.accent } else if unread { l.t.text } else { ui.Color.clear() }), radius: 2.0 })
-        v.rect("mark", ui.Box { style: mark, w: fixed(4.0), h: fixed(if open { 28.0 } else { 8.0 }) })
-        let face = v.style(ui.Style {
-            bg: .Some(if open { l.active } else { l.t.surface })
-            hover_bg: .Some(l.active)
-            radius: 14.0
-            clip_children: true
+    v.row(key, ui.Box { h: fixed(40.0), gap: 12.0, align: .Center }) { mut v =>
+        let mark = v.style(ui.Style {
+            bg: .Some(if open || unread { l.t.text } else { ui.Color.clear() })
+            radii: .Some(ui.CornerRadii { tl: 0.0, tr: 4.0, br: 4.0, bl: 0.0 })
         })
-        v.row("face", ui.Box { style: face, w: fixed(44.0), h: fixed(44.0), align: .Center }) { mut v =>
+        v.rect("mark", ui.Box { style: mark, w: fixed(4.0), h: fixed(if open { 40.0 } else { 8.0 }) })
+        let st = v.style(ui.Style {
+            bg: .Some(if open { l.t.accent } else { l.input }), hover_bg: .Some(l.t.accent), radius: 12.0, clip_children: true
+        })
+        v.row("face", ui.Box { style: st, w: fixed(40.0), h: fixed(40.0), align: .Center, justify: .Center }) { mut v =>
             v.on_click(Msg.Open(place))
-            if s.pictures.lookup(icon) is .Some(pic) && pic is .Ready(id) {
-                v.image("icon", ui.Size { w: 44.0, h: 44.0 }, id)
-                return
+            v.describe_click_label(name)
+            if place == Place.Dms {
+                icon(mut v, "icon", .Chat, 24.0, l.t.text)
+            } else if s.pictures.lookup(picture) is .Some(pic) && pic is .Ready(id) {
+                v.image("icon", ui.Size { w: 40.0, h: 40.0 }, id)
+            } else {
+                v.text_box("text", initials(name), .Fill, .Hug, centered(mut v, 16.0, ui.FACE_MEDIUM, l.t.text))
             }
-            let st = v.style(ui.Style { font: ui.Font.aligned(15.0, ui.FACE_SEMIBOLD, .Center), color: .Some(if open { l.t.text } else { l.t.muted }) })
-            v.text_box("text", text, .Fill, .Hug, st)
         }
     }
 }
@@ -75,73 +43,52 @@ priv fn has_news(s: State, x: blood_discord.net.Server) -> bool {
 
 /// The bar on the far left: direct messages on top, then the servers.
 priv fn rail(s: State, l: Look, mut v: ui.View<Msg>) {
-    let bg = v.style(ui.Style { bg: .Some(l.t.bg), pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } })
-    v.col("rail", ui.Box { style: bg, w: fixed(68.0), h: .Fill, gap: 8.0 }) { mut v =>
-        rail_button(s, mut v, l, "dms", "DM", "", Place.Dms, (s.dms.find_index({ d => s.unread.contains(d.id) }) is .Some(_)))
-        v.row("line", ui.Box { h: fixed(1.0), pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
-            let line = v.style(ui.Style { bg: .Some(l.t.border) })
-            v.rect("rule", ui.Box { style: line, h: fixed(1.0) })
-        }
+    v.col("rail", ui.Box { w: fixed(RAIL), h: .Fill, gap: 8.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+        rail_button(s, mut v, l, "dms", "Direct Messages", "", Place.Dms, (s.dms.find_index({ d => s.unread.contains(d.id) }) is .Some(_)))
+        v.row("line", ui.Box { h: fixed(1.0), pad: ui.Insets.xy(20.0, 0.0) }) { mut v => rule(mut v, l, "rule") }
         v.scroll("servers", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
             for x in s.servers {
-                rail_button(s, mut v, l, "s${x.id}", initials(x.name), x.icon, Place.Server(x.id), has_news(s, x))
+                rail_button(s, mut v, l, "s${x.id}", x.name, x.icon, Place.Server(x.id), has_news(s, x))
+            }
+            if s.bot && s.app != 0 {
+                let st = v.style(ui.Style { bg: .Some(l.input), hover_bg: .Some(l.good), radius: 12.0 })
+                v.row("add", ui.Box { h: fixed(40.0), pad: ui.Insets { left: 16.0 } }) { mut v =>
+                    v.row("face", ui.Box { style: st, w: fixed(40.0), h: fixed(40.0), align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(Msg.Invite)
+                        v.describe_click_label("Add the bot to a server")
+                        icon(mut v, "icon", .Plus, 20.0, l.t.text)
+                    }
+                }
             }
         }
     }
 }
 
-/// The small sign before a channel name: # for text, bars for voice, lines for forums.
-pub fn channel_sign(mut v: ui.View<Msg>, kind: blood_discord.net.ChannelKind, color: ui.Color) {
-    let bar = v.style(ui.Style { bg: .Some(color), radius: 1.0 })
-    match kind {
-        .Text | .Announcement => {
-            let st = v.style(ui.Style { font: ui.Font.aligned(16.0, ui.FACE_MEDIUM, .Center), color: .Some(color) })
-            v.text_box("sign", "#", fixed(16.0), .Hug, st)
-        }
-        .Voice | .Stage => {
-            v.row("sign", ui.Box { w: fixed(16.0), h: fixed(14.0), gap: 2.0, align: .Center, justify: .Center }) { mut v =>
-                v.rect("a", ui.Box { style: bar, w: fixed(2.0), h: fixed(6.0) })
-                v.rect("b", ui.Box { style: bar, w: fixed(2.0), h: fixed(12.0) })
-                v.rect("c", ui.Box { style: bar, w: fixed(2.0), h: fixed(8.0) })
-            }
-        }
-        .Forum => {
-            v.col("sign", ui.Box { w: fixed(16.0), h: fixed(14.0), gap: 2.0, justify: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
-                v.rect("a", ui.Box { style: bar, h: fixed(2.0) })
-                v.rect("b", ui.Box { style: bar, h: fixed(2.0) })
-                v.rect("c", ui.Box { style: bar, w: fixed(7.0), h: fixed(2.0) })
-            }
-        }
-    }
+/// The sign before a channel name.
+pub fn channel_sign(mut v: ui.View<Msg>, kind: blood_discord.net.ChannelKind, size: f32, color: ui.Color) {
+    icon(mut v, "sign", match kind {
+        .Text | .Announcement => Icon.Hash
+        .Voice | .Stage => Icon.Speaker
+        .Forum => Icon.Lines
+    }, size, color)
 }
 
-/// A clickable line in the second column.
+/// A clickable line in the second column, with a white mark at the edge if there is news.
 priv fn entry(mut v: ui.View<Msg>, l: Look, key: str, picked: bool, unread: bool, height: f32, id: u64, body: |mut ui.View<Msg>, ui.Color| -> ()) {
-    let st = v.style(ui.Style {
-        bg: .Some(if picked { l.active } else { ui.Color.clear() })
-        hover_bg: .Some(if picked { l.active } else { l.hover })
-        radius: 6.0
-        clip_children: true
-    })
-    v.row(key, ui.Box { style: st, h: fixed(height), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+    v.row(key, ui.Box { h: fixed(height), gap: 4.0, align: .Center }) { mut v =>
         v.on_click(Msg.Pick(id))
-        body(mut v, if picked || unread { l.t.text } else { l.t.muted })
-        if unread {
-            let dot = v.style(ui.Style { bg: .Some(l.t.accent), corners: .Circle })
-            v.rect("new", ui.Box { style: dot, w: fixed(8.0), h: fixed(8.0) })
+        let mark = v.style(ui.Style {
+            bg: .Some(if unread && !picked { l.t.text } else { ui.Color.clear() })
+            radii: .Some(ui.CornerRadii { tl: 0.0, tr: 4.0, br: 4.0, bl: 0.0 })
+        })
+        v.rect("new", ui.Box { style: mark, w: fixed(4.0), h: fixed(8.0) })
+        let st = v.style(ui.Style {
+            bg: .Some(if picked { l.active } else { ui.Color.clear() }), hover_bg: .Some(if picked { l.active } else { l.hover })
+            inherit_hover: true, radius: 8.0, clip_children: true
+        })
+        v.row("in", ui.Box { style: st, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            body(mut v, if picked || unread { l.t.text } else { l.t.muted })
         }
-    }
-}
-
-/// The arrow before a category: to the right when closed, down when open.
-priv fn fold_arrow(mut v: ui.View<Msg>, folded: bool, color: ui.Color) {
-    v.canvas_static("arrow", ui.Size { w: 12.0, h: 12.0 }) { mut c =>
-        let pen = ui.canvas.StrokeStyle { width: 1.5, ink: color, caps: ui.CAP_ROUND }
-        let a = if folded { ui.canvas.Pt.new(4.5, 2.5) } else { ui.canvas.Pt.new(2.5, 4.5) }
-        let tip = if folded { ui.canvas.Pt.new(8.0, 6.0) } else { ui.canvas.Pt.new(6.0, 8.0) }
-        let b = if folded { ui.canvas.Pt.new(4.5, 9.5) } else { ui.canvas.Pt.new(9.5, 4.5) }
-        c.line(a, tip, pen)
-        c.line(tip, b, pen)
     }
 }
 
@@ -149,18 +96,18 @@ priv fn channel_list(s: State, l: Look, server: blood_discord.net.Server, mut v:
     for c in server.categories {
         let folded = s.folded.contains(c.id)
         if c.id != 0 {
-            v.row("h${c.id}", ui.Box { h: fixed(32.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 4.0, top: 6.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            v.row("h${c.id}", ui.Box { h: fixed(40.0), gap: 4.0, align: .Center, pad: ui.Insets { left: 16.0, top: 14.0, right: 4.0, bottom: 0.0 } }) { mut v =>
                 v.on_click(Msg.Fold(c.id))
-                fold_arrow(mut v, folded, l.t.muted)
-                one_line(mut v, "name", c.name, 12.0, ui.FACE_SEMIBOLD, l.t.muted)
+                lit_line(mut v, l, "name", c.name, 14.0, ui.FACE_MEDIUM, l.t.muted)
+                icon(mut v, "arrow", if folded { Icon.Right } else { Icon.Down }, 14.0, l.t.muted)
             }
         }
         for x in c.channels {
             // A closed category still shows the channel you are in, and those with news.
             if folded && x.id != s.picked && !s.unread.contains(x.id) && !s.calls(x.id) { continue }
             entry(mut v, l, "c${x.id}", x.id == s.picked, s.unread.contains(x.id), 32.0, x.id) { mut v, color =>
-                channel_sign(mut v, x.kind, color)
-                one_line(mut v, "name", x.name, 14.0, ui.FACE_MEDIUM, color)
+                channel_sign(mut v, x.kind, 20.0, if s.calls(x.id) { l.good } else { l.t.muted })
+                lit_line(mut v, l, "name", x.name, 16.0, ui.FACE_MEDIUM, color)
             }
             if x.kind == .Voice { voice_people(s, l, x.id, mut v) }
         }
@@ -168,17 +115,22 @@ priv fn channel_list(s: State, l: Look, server: blood_discord.net.Server, mut v:
 }
 
 priv fn dm_list(s: State, l: Look, mut v: ui.View<Msg>) {
-    if s.dms.find_index({ d => d.example }) is .Some(_) {
-        v.text_box("note", "Example data. Discord gives bots no list of direct messages.", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
-        v.spacer("gap", .Fill, fixed(8.0))
+    if s.bot { finder(s, l, mut v) }
+    v.row("head", ui.Box { h: fixed(32.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        one_line(mut v, "text", "Direct Messages", 14.0, ui.FACE_MEDIUM, l.t.muted)
+    }
+    if s.dms.len() == 0 {
+        v.row("none", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            v.text_box("text", if s.bot { "No conversations yet. They show up here when somebody writes to the bot, or when you find someone above." } else { "No conversations yet." }, .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
+        }
     }
     for d in s.dms {
-        entry(mut v, l, "d${d.id}", d.id == s.picked, s.unread.contains(d.id), 44.0, d.id) { mut v, color =>
-            ui.kit.avatar_initials(mut v, "face", initials(d.name), 32.0, l.t.border, l.t.text, .Circle)
+        entry(mut v, l, "d${d.id}", d.id == s.picked, s.unread.contains(d.id), 42.0, d.id) { mut v, color =>
+            face(s, mut v, "face", d.name, d.icon, 32.0)
             v.col("text", ui.Box { gap: 0.0 }) { mut v =>
-                one_line(mut v, "name", d.name, 14.0, ui.FACE_MEDIUM, color)
+                lit_line(mut v, l, "name", d.name, 16.0, ui.FACE_MEDIUM, color)
                 if d.people > 1 {
-                    one_line(mut v, "people", "${d.people} people", 12.0, ui.FACE_REGULAR, l.t.muted)
+                    one_line(mut v, "people", "${d.people} Members", 12.0, ui.FACE_REGULAR, l.t.muted)
                 }
             }
         }
@@ -186,76 +138,124 @@ priv fn dm_list(s: State, l: Look, mut v: ui.View<Msg>) {
 }
 
 /// The connection in a few words, for the corner at the bottom left.
-pub fn status_line(s: blood_discord.net.Status) -> str {
+pub fn status_line(s: blood_discord.net.Status, bot: bool) -> str {
     match s {
         .Connecting => "Connecting ..."
-        .Online => "Bot, connected"
+        .Online => if bot { "Online as a bot" } else { "Online" }
         .Waiting { .. } => "No connection"
-        .Stopped { .. } => "Not connected"
     }
 }
 
 /// The second column: the channels of the open server, or the conversations.
 priv fn sidebar(s: State, l: Look, mut v: ui.View<Msg>) {
-    let bg = v.style(ui.Style { bg: .Some(l.t.surface) })
-    v.col("side", ui.Box { style: bg, w: fixed(248.0), h: .Fill }) { mut v =>
+    // A line on three sides: the outer box shines through at the edge.
+    let line = v.style(ui.Style { bg: .Some(l.t.border), radii: .Some(ui.CornerRadii { tl: 12.0, tr: 0.0, br: 0.0, bl: 0.0 }) })
+    let bg = v.style(ui.Style { bg: .Some(l.t.surface), radii: .Some(ui.CornerRadii { tl: 11.0, tr: 0.0, br: 0.0, bl: 0.0 }) })
+    v.col("side", ui.Box { style: line, w: fixed(SIDE), h: .Fill, pad: ui.Insets { left: 1.0, top: 1.0, right: 1.0 } }) { mut v => v.col("in", ui.Box { style: bg, h: .Fill }) { mut v =>
         let server = s.server()
-        let heading = if server is .Some(x) { x.name.clone() } else { "Direct messages" }
         bar(mut v, l, "top") { mut v =>
-            one_line(mut v, "name", heading, 15.0, ui.FACE_SEMIBOLD, l.t.text)
+            one_line(mut v, "name", if server is .Some(x) { x.name.clone() } else { "Messages" }, 16.0, ui.FACE_SEMIBOLD, l.t.text)
         }
         // Each list gets its own key, so that each remembers how far it was scrolled.
         let key = if server is .Some(x) { "list${x.id}" } else { "list" }
-        let pad = v.style(ui.Style { pad: ui.Insets.all(8.0) })
-        v.scroll(key, ui.Box { style: pad, h: .Fill, gap: 2.0 }) { mut v =>
+        v.scroll(key, ui.Box { h: .Fill, gap: 2.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
             if server is .Some(x) {
                 channel_list(s, l, x, mut v)
                 if x.categories.len() == 0 {
-                    v.text_box("none", "This account can't see any channels here.", .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+                    v.text_box("none", "This account can't see any channels here.", .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
                 }
             } else {
                 dm_list(s, l, mut v)
             }
         }
-        call_panel(s, l, mut v)
-        let foot = v.style(ui.Style { bg: .Some(l.t.bg) })
-        v.row("me", ui.Box { style: foot, h: fixed(56.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+    } }
+}
+
+/// Our own picture, with a green dot while we are connected.
+priv fn own_face(s: State, l: Look, mut v: ui.View<Msg>) {
+    v.stack("face", ui.Box { w: fixed(34.0), h: fixed(34.0) }) { mut v =>
+        face(s, mut v, "picture", s.name, s.avatar, 32.0)
+        v.row("corner", ui.Box { h: .Fill, align: .End, justify: .End }) { mut v =>
             let online = s.status == blood_discord.net.Status.Online
-            let dot = v.style(ui.Style { bg: .Some(if online { l.good } else { l.t.subtle }), corners: .Circle })
-            v.rect("dot", ui.Box { style: dot, w: fixed(8.0), h: fixed(8.0) })
-            v.col("text", ui.Box {}) { mut v =>
-                one_line(mut v, "name", if s.name.len() > 0 { s.name } else { "Not logged in" }, 14.0, ui.FACE_MEDIUM, l.t.text)
-                one_line(mut v, "status", status_line(s.status), 12.0, ui.FACE_REGULAR, l.t.muted)
-            }
-            small_button(mut v, l, "sound", "Sound", s.sound, Msg.Sound)
+            let dot = v.style(ui.Style { bg: .Some(if online { l.good } else { l.t.subtle }), border_w: 3.0, border: .Some(l.panel), corners: .Circle })
+            v.rect("dot", ui.Box { style: dot, w: fixed(15.0), h: fixed(15.0) })
         }
     }
 }
 
-/// The line at the top of a column, with a thin rule below it.
-pub fn bar(mut v: ui.View<Msg>, l: Look, key: str, body: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box {}) { mut v =>
-        v.row("line", ui.Box { h: fixed(47.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => body(mut v) }
-        v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(l.t.border) }), h: fixed(1.0) })
+/// The box at the bottom left: the running call, our name, and the switches for sound.
+priv fn own_panel(s: State, l: Look, mut v: ui.View<Msg>) {
+    v.stack("own", ui.Box {}) { mut v =>
+        // The colors of the two columns go on behind the box.
+        v.row("behind", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("rail", fixed(RAIL), .Fill)
+            let line = v.style(ui.Style { bg: .Some(l.t.border) })
+            v.row("side", ui.Box { style: line, w: fixed(SIDE), h: .Fill, pad: ui.Insets.xy(1.0, 0.0) }) { mut v =>
+                v.rect("in", ui.Box { style: v.style(ui.Style { bg: .Some(l.t.surface) }), h: .Fill })
+            }
+        }
+        v.col("pad", ui.Box { pad: ui.Insets.all(8.0) }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(l.panel), border_w: 1.0, border: .Some(l.t.border), radius: 8.0 })
+            v.col("box", ui.Box { style: st }) { mut v =>
+                call_panel(s, l, mut v)
+                v.row("me", ui.Box { h: fixed(56.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    own_face(s, l, mut v)
+                    v.col("text", ui.Box { pad: ui.Insets { left: 4.0 } }) { mut v =>
+                        one_line(mut v, "name", if s.name.len() > 0 { s.name } else { "Not logged in" }, 14.0, ui.FACE_SEMIBOLD, l.t.text)
+                        one_line(mut v, "status", status_line(s.status, s.bot), 12.0, ui.FACE_REGULAR, l.t.muted)
+                    }
+                    icon_button(mut v, l, "mute", if s.muted { "Unmute" } else { "Mute" }, .Mic, s.muted, Msg.Mute)
+                    icon_button(mut v, l, "deafen", if s.deaf { "Undeafen" } else { "Deafen" }, .Headphones, s.deaf, Msg.Deafen)
+                    icon_button(mut v, l, "settings", "Settings", .Gear, false, Msg.Sound)
+                }
+            }
+        }
     }
 }
 
-/// A message in the middle of the main area.
-pub fn notice(mut v: ui.View<Msg>, l: Look, head: str, text: str) {
-    v.col("notice", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
-        let big = v.style(ui.Style { font: ui.Font.aligned(18.0, ui.FACE_SEMIBOLD, .Center), color: .Some(l.t.text) })
-        let small = v.style(ui.Style { font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center), color: .Some(l.t.muted) })
-        v.text_box("head", head, .Fill, .Hug, big)
-        v.text_box("text", text, .Fill, .Hug, small)
+/// The line at the very top with the name of the open place.
+priv fn strip(s: State, l: Look, mut v: ui.View<Msg>) {
+    v.row("strip", ui.Box { h: fixed(32.0), gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        if s.server() is .Some(x) {
+            if s.pictures.lookup(x.icon) is .Some(pic) && pic is .Ready(id) { ui.kit.avatar_image(mut v, "icon", id, 18.0, .Rounded) }
+            v.text_box("name", x.name, .Hug, .Hug, font(mut v, 14.0, ui.FACE_SEMIBOLD, l.t.text))
+        } else {
+            icon(mut v, "icon", .Chat, 18.0, l.t.text)
+            v.text_box("name", "Direct Messages", .Hug, .Hug, font(mut v, 14.0, ui.FACE_SEMIBOLD, l.t.text))
+        }
     }
 }
+
+/// Where the columns are, for everything that has to find something in them.
+pub fn body_id() -> ui.Id { ui.key("root").child("app").child("body") }
 
 /// Describes what the window shows.
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let l = look()
-    v.row("root", ui.Box { h: .Fill }) { mut v =>
-        rail(s, l, mut v)
-        sidebar(s, l, mut v)
-        conversation(s, l, mut v)
+    if s.page {
+        login_page(s, l, mut v)
+        return
+    }
+    if s.sound {
+        settings_page(s, l, mut v)
+        return
+    }
+    v.stack("root", ui.Box { h: .Fill }) { mut v =>
+        let bg = v.style(ui.Style { bg: .Some(l.t.bg) })
+        v.col("app", ui.Box { style: bg, h: .Fill }) { mut v =>
+            strip(s, l, mut v)
+            v.row("body", ui.Box { h: .Fill }) { mut v =>
+                v.col("left", ui.Box { w: fixed(RAIL + SIDE), h: .Fill }) { mut v =>
+                    v.row("lists", ui.Box { h: .Fill }) { mut v =>
+                        rail(s, l, mut v)
+                        sidebar(s, l, mut v)
+                    }
+                    own_panel(s, l, mut v)
+                }
+                conversation(s, l, mut v)
+            }
+        }
+        if s.asked() is .Some(c) { join_question(s, l, c, mut v) }
+        if s.shown is .Some(p) { person_card(s, l, p, mut v) }
     }
 }

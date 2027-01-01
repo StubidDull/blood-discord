@@ -3,7 +3,7 @@ namespace blood_discord
 /// Server 20 is open, with its voice channel 2, and person 5 in there. We are person 7.
 fn at_home() -> State {
     let s = State {}
-    hear(mut s, .Me { id: 7, name: "tester" })
+    hear(mut s, .Me { id: 7, name: "tester", avatar: "", bot: true, app: 9 })
     hear(mut s, .Servers([example_server(20), example_server(30)]))
     hear(mut s, .People([blood_discord.net.Person { user: 5, guild: 20, channel: 2, name: "Mara" }]))
     s
@@ -14,21 +14,59 @@ fn tap(mut s: State, move msg: Msg) {
     on(mut s, msg, mut cmds)
 }
 
-test "clicking a voice channel joins it, and clicking again does nothing" {
+/// Draws the window, as happens before the next key or click.
+fn show_again(mut w: ui.Scene<Msg>, s: State) {
+    w.invalidate()
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+}
+
+/// A real click with the mouse.
+fn point(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    press(mut w, mut s, .Move { x, y })
+    press(mut w, mut s, .Down { x, y })
+    press(mut w, mut s, .Up { x, y })
+}
+
+/// Picks a voice channel and says yes.
+fn walk_in(mut s: State, channel: u64) {
+    tap(mut s, .Pick(channel))
+    tap(mut s, .Join)
+}
+
+test "a voice channel is joined only after a yes, and clicking again does nothing" {
     let s = at_home()
     let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
-    let side = ui.key("root").child("side")
-    click(mut w, mut s, side.child("list20").child("c2"))
-    assert s.picked == 2 && s.calls(2) && s.call.state == .Joining
-    click(mut w, mut s, side.child("list20").child("c2"))
-    assert s.orders.len() == 1
+    let left = body_id().child("left")
+    let voice = left.child("lists").child("side").child("in").child("list20").child("c2")
+    let question = ui.key("root").child("ask")
+    click(mut w, mut s, voice)
+    assert s.picked == 2 && s.asked() is .Some(_) && !s.in_call() && s.orders.len() == 0
+    // No, in three ways: the button, a click beside the question, and Escape.
+    click(mut w, mut s, question.child("center").child("panel").child("do").child("no"))
+    assert s.asked() is .None && !s.in_call()
+    click(mut w, mut s, voice)
+    show_again(mut w, s)
+    // A click on the question itself does not count, one beside it does.
+    point(mut w, mut s, 550.0, 260.0)
+    assert s.asked() is .Some(_)
+    point(mut w, mut s, 30.0, 600.0)
+    assert s.asked() is .None && !s.in_call()
+    click(mut w, mut s, voice)
+    show_again(mut w, s)
+    press(mut w, mut s, .Key { key: .Escape })
+    assert s.asked() is .None && s.orders.len() == 0
+    click(mut w, mut s, voice)
+    click(mut w, mut s, join_id())
+    assert s.picked == 2 && s.calls(2) && s.call.state == .Joining && s.asked() is .None
+    click(mut w, mut s, voice)
+    assert s.orders.len() == 1 && s.asked() is .None
     if s.orders[0] is .Join { guild, channel } { assert guild == 20 && channel == 2 } else { assert false }
     // Reading elsewhere doesn't end the call.
     tap(mut s, .Pick(1))
     assert s.calls(2) && s.orders.len() == 1
-    click(mut w, mut s, side.child("call").child("do").child("mute"))
+    click(mut w, mut s, left.child("own").child("pad").child("box").child("me").child("mute"))
     assert s.muted
-    click(mut w, mut s, side.child("call").child("do").child("leave"))
+    click(mut w, mut s, left.child("own").child("pad").child("box").child("call").child("line").child("leave"))
     assert !s.in_call() && s.orders.len() == 3
     // Late news about a call we left are ignored.
     hear(mut s, .Call { guild: 20, channel: 2, state: .On })
@@ -40,19 +78,44 @@ test "without the right to connect nothing is joined" {
     let server = example_server(20)
     server.categories[1].channels[0].can_join = false
     hear(mut s, .Servers([server]))
+    walk_in(mut s, 2)
+    assert !s.in_call() && s.orders.len() == 0 && s.asked() is .None
+}
+
+test "the question goes away with its channel, and a late yes does nothing" {
+    let s = at_home()
     tap(mut s, .Pick(2))
+    assert s.asked() is .Some(_)
+    hear(mut s, .Servers([example_server(30)]))
+    tap(mut s, .Join)
+    assert s.asked() is .None && !s.in_call()
+    // Looking at another channel also counts as a no.
+    tap(mut s, .Pick(2))
+    tap(mut s, .Pick(1))
+    tap(mut s, .Join)
     assert !s.in_call() && s.orders.len() == 0
+}
+
+test "the question says who is there and what they will hear" {
+    let s = at_home()
+    let mara = s.people_in(2)
+    assert who_is_there([]) == "Nobody is in there yet."
+    assert who_is_there(mara) == "Mara is in there."
+    assert who_is_there([mara[0].clone(), mara[0].clone(), mara[0].clone()]) == "Mara, Mara and 1 more are in there."
+    assert sound_note(s).contains("is on")
+    s.muted = true
+    assert sound_note(s).contains("muted")
 }
 
 test "a call that fails says why, and can be tried again" {
     let s = at_home()
-    tap(mut s, .Pick(2))
+    walk_in(mut s, 2)
     hear(mut s, .Call { guild: 20, channel: 2, state: .On })
     hear(mut s, .Talking([5]))
     assert s.talking == [5]
     hear(mut s, .Call { guild: 20, channel: 2, state: .Failed("No network.") })
     assert !s.in_call() && s.talking.len() == 0
-    tap(mut s, .Pick(2))
+    walk_in(mut s, 2)
     assert s.calls(2) && s.orders.len() == 2
 }
 

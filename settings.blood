@@ -1,0 +1,106 @@
+/// The settings. They fill the whole window.
+namespace blood_discord
+
+/// The parts of the settings.
+@derive(Copy, Eq, Show) pub enum Part { Voice, Account }
+
+/// One line in the list on the left.
+priv fn part(s: State, mut v: ui.View<Msg>, l: Look, key: str, text: str, which: Part) {
+    let open = s.part == which
+    let st = v.style(ui.Style {
+        bg: .Some(if open { l.active } else { ui.Color.clear() }), hover_bg: .Some(if open { l.active } else { l.hover }), radius: 8.0
+    })
+    v.row(key, ui.Box { style: st, h: fixed(36.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.on_click(Msg.OpenPart(which))
+        lit_line(mut v, l, "text", text, 16.0, ui.FACE_MEDIUM, if open { l.t.text } else { l.t.muted })
+    }
+}
+
+/// One line of a device list.
+priv fn device(mut v: ui.View<Msg>, l: Look, key: str, label: str, picked: bool, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(l.input), hover_bg: .Some(l.active), radius: 8.0 })
+    v.row(key, ui.Box { style: st, h: fixed(44.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.on_click(move msg)
+        let ring = v.style(ui.Style {
+            bg: .Some(if picked { l.t.text } else { ui.Color.clear() }), corners: .Circle
+            border_w: if picked { 6.0 } else { 2.0 }, border: .Some(if picked { l.t.accent } else { l.t.muted })
+        })
+        v.rect("dot", ui.Box { style: ring, w: fixed(20.0), h: fixed(20.0) })
+        one_line(mut v, "name", label, 16.0, ui.FACE_REGULAR, l.t.text)
+    }
+}
+
+/// A list of devices. `mic` tells which kind.
+priv fn device_list(mut v: ui.View<Msg>, l: Look, heading: str, list: Vec<blood_discord.net.Device>, chosen: str, mic: bool) {
+    let kind = if mic { "mic" } else { "speaker" }
+    v.text_box("$kind-head", heading, .Fill, .Hug, font(mut v, 16.0, ui.FACE_MEDIUM, l.t.text))
+    device(mut v, l, "$kind-default", "Same as the system", chosen.len() == 0, if mic { Msg.Mic("") } else { Msg.Speaker("") })
+    for i in 0..list.len() {
+        let d = list[i]
+        device(mut v, l, "$kind$i", d.label, d.name == chosen, if mic { Msg.Mic(d.name.clone()) } else { Msg.Speaker(d.name.clone()) })
+    }
+    if chosen.len() > 0 && list.find_index({ d => d.name == chosen }) is .None {
+        device(mut v, l, "$kind-gone", "The chosen one is not connected. Using the system's.", true, if mic { Msg.Mic(chosen.clone()) } else { Msg.Speaker(chosen.clone()) })
+    }
+    v.spacer("$kind-gap", .Fill, fixed(16.0))
+}
+
+priv fn voice_part(s: State, l: Look, mut v: ui.View<Msg>) {
+    device_list(mut v, l, "Input Device", s.mics, s.settings.mic, true)
+    device_list(mut v, l, "Output Device", s.speakers, s.settings.speaker, false)
+    v.text_box("note", "Changes work at once, also during a call.", .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
+}
+
+priv fn account_part(s: State, l: Look, mut v: ui.View<Msg>) {
+    let card = v.style(ui.Style { bg: .Some(l.input), radius: 8.0 })
+    v.row("who", ui.Box { style: card, gap: 16.0, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+        face(s, mut v, "face", s.name, s.avatar, 80.0)
+        v.col("text", ui.Box { gap: 4.0 }) { mut v =>
+            one_line(mut v, "name", s.name, 20.0, ui.FACE_SEMIBOLD, l.t.text)
+            let about = if s.bot { "You are logged in as a bot. Its token stays in KWallet, also after logging out." } else { "Logging out removes the token from KWallet." }
+            v.text_box("about", about, .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
+        }
+    }
+    if s.bot && s.app != 0 {
+        v.spacer("gap", .Fill, fixed(12.0))
+        v.text_box("add", "Add the bot to a server", .Fill, .Hug, font(mut v, 16.0, ui.FACE_MEDIUM, l.t.text))
+        v.text_box("more", "If you manage the server, open the link and choose it. If not, send the link to someone who does.", .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
+        invite_buttons(l, false, mut v)
+    }
+}
+
+pub fn settings_page(s: State, l: Look, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(l.t.surface) })
+    v.row("settings", ui.Box { style: bg, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.Sound)
+        let left = v.style(ui.Style { bg: .Some(l.t.bg) })
+        v.col("parts", ui.Box { style: left, w: fixed(260.0), h: .Fill, gap: 2.0, pad: ui.Insets { left: 12.0, top: 48.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+            v.row("head", ui.Box { h: fixed(28.0), pad: ui.Insets.xy(10.0, 0.0) }) { mut v => one_line(mut v, "text", "User Settings", 12.0, ui.FACE_SEMIBOLD, l.t.muted) }
+            part(s, mut v, l, "account", "My Account", .Account)
+            part(s, mut v, l, "voice", "Voice & Audio", .Voice)
+            v.row("line", ui.Box { pad: ui.Insets.xy(10.0, 8.0) }) { mut v => rule(mut v, l, "rule") }
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.hover), radius: 8.0 })
+            v.row("out", ui.Box { style: st, h: fixed(36.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                v.on_click(Msg.LogOut)
+                one_line(mut v, "text", "Log Out", 16.0, ui.FACE_MEDIUM, l.bad)
+            }
+        }
+        // Each part gets its own key, so that each starts at the top.
+        v.scroll(if s.part == .Voice { "main-voice" } else { "main-account" }, ui.Box { h: .Fill, pad: ui.Insets { left: 40.0, top: 48.0, right: 40.0, bottom: 40.0 } }) { mut v =>
+            v.col("page", ui.Box { max_w: 740.0, gap: 8.0 }) { mut v =>
+                v.text_box("head", if s.part == .Voice { "Voice & Audio" } else { "My Account" }, .Fill, .Hug, font(mut v, 20.0, ui.FACE_SEMIBOLD, l.t.text))
+                v.spacer("gap", .Fill, fixed(12.0))
+                if s.part == .Voice { voice_part(s, l, mut v) } else { account_part(s, l, mut v) }
+            }
+        }
+        v.col("close", ui.Box { w: fixed(84.0), h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets { top: 48.0 } }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.active), border_w: 2.0, border: .Some(l.t.muted), corners: .Circle })
+            v.row("button", ui.Box { style: st, w: fixed(36.0), h: fixed(36.0), align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.Sound)
+                v.describe_click_label("Close the settings")
+                icon(mut v, "icon", .Cross, 18.0, l.t.muted)
+            }
+            v.text_box("text", "ESC", .Fill, .Hug, centered(mut v, 13.0, ui.FACE_SEMIBOLD, l.t.muted))
+        }
+    }
+}

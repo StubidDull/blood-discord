@@ -1,0 +1,159 @@
+/// Colors, text, buttons and windows that all pages share.
+namespace blood_discord
+
+/// The colors. `t` holds the basic ones: bg is the darkest layer, surface the lists and the chat.
+pub struct Look {
+    pub t: ui.Theme
+    /// The box with our own name, text fields, and things that lie on top of the rest.
+    pub panel: ui.Color
+    pub input: ui.Color
+    pub popup: ui.Color
+    pub hover: ui.Color
+    pub active: ui.Color
+    pub button: ui.Color
+    pub bad: ui.Color
+    pub danger: ui.Color
+    pub good: ui.Color
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+pub fn look() -> Look {
+    Look {
+        t: ui.Theme {
+            bg: rgb(0x121214), surface: rgb(0x1a1a1e), border: rgb(0x29292e)
+            text: rgb(0xefeff1), muted: rgb(0x96979e), subtle: rgb(0x6d6e76), accent: rgb(0x5865f2)
+        }
+        panel: rgb(0x202024)
+        input: rgb(0x222327)
+        popup: rgb(0x242429)
+        hover: rgb(0x232328)
+        active: rgb(0x2c2d32)
+        button: rgb(0x35363c)
+        bad: rgb(0xf57976)
+        danger: rgb(0xd22d39)
+        good: rgb(0x43a25a)
+    }
+}
+
+pub fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+
+pub fn font(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+}
+
+/// Text in the middle of its box.
+pub fn centered(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.aligned(size, face, .Center), color: .Some(color) })
+}
+
+/// One line of text. If it is too long it ends in "...", because the fixed height leaves no room
+/// for a second line.
+pub fn one_line(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    v.text_box(key, text, .Fill, fixed(size * 1.45), font(mut v, size, face, color))
+}
+
+/// Like `one_line`, but brighter while the mouse is on the line around it.
+pub fn lit_line(mut v: ui.View<Msg>, l: Look, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color), hover_color: .Some(l.t.text), inherit_hover: true })
+    v.text_box(key, text, .Fill, fixed(size * 1.45), st)
+}
+
+/// A thin line across.
+pub fn rule(mut v: ui.View<Msg>, l: Look, key: str) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(l.t.border) }), h: fixed(1.0) })
+}
+
+/// A button in a color, as wide as `w`.
+pub fn color_button(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, w: ui.Sizing, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(color), hover_opacity: .Some(0.85), radius: 8.0, pad: ui.Insets.xy(16.0, 9.0)
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center), color: .Some(rgb(0xffffff))
+    })
+    v.button_box(key, text, w, fixed(38.0), st, move msg)
+}
+
+/// A gray button, for everything that is not the main thing to do.
+pub fn plain_button(mut v: ui.View<Msg>, l: Look, key: str, text: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(l.button), hover_bg: .Some(l.t.subtle), radius: 8.0, pad: ui.Insets.xy(14.0, 7.0)
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(l.t.text)
+    })
+    v.button_styled(key, text, st, move msg)
+}
+
+/// A square button with an icon. `label` is for screen readers.
+pub fn icon_button(mut v: ui.View<Msg>, l: Look, key: str, label: str, what: Icon, off: bool, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.button), radius: 8.0 })
+    v.row(key, ui.Box { style: st, w: fixed(32.0), h: fixed(32.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        icon(mut v, "icon", what, 20.0, if off { l.bad } else { l.t.muted }, off)
+    }
+}
+
+/// The first letters of the first two words, for servers and people without a picture.
+pub fn initials(name: str) -> str {
+    let out = ""
+    let words: u64 = 0
+    for word in name.split(" ") {
+        if word.len() == 0 || words == 2 { continue }
+        std.text.push_char(mut out, std.text.decode_char(word, 0).c)
+        words += 1
+    }
+    std.text.upper(out)
+}
+
+/// A color that always stays the same for the same name.
+pub fn name_color(name: str) -> ui.Color {
+    let colors: Vec<u32> = [0x5865f2, 0x757e8a, 0x3a8f57, 0xb0762a, 0xc0444d, 0xb8478f]
+    let sum: u64 = 0
+    for b in std.bytes.of_str(name) { sum = (sum * 31 + b.to_u64()) % 1_000_003 }
+    rgb(colors[sum % colors.len()])
+}
+
+/// A person's picture, or the initials while there is none.
+pub fn face(s: State, mut v: ui.View<Msg>, key: str, name: str, url: str, size: f32) {
+    if s.pictures.lookup(url) is .Some(pic) && pic is .Ready(id) {
+        ui.kit.avatar_image(mut v, key, id, size, .Circle)
+    } else {
+        ui.kit.avatar_initials(mut v, key, initials(name), size, name_color(name), rgb(0xffffff), .Circle)
+    }
+}
+
+/// The line at the top of a column, with a thin rule below it.
+pub fn bar(mut v: ui.View<Msg>, l: Look, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        v.row("line", ui.Box { h: fixed(47.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => body(mut v) }
+        rule(mut v, l, "rule")
+    }
+}
+
+/// A message in the middle of the main area.
+pub fn notice(mut v: ui.View<Msg>, l: Look, head: str, text: str) {
+    v.col("notice", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
+        v.text_box("head", head, .Fill, .Hug, centered(mut v, 20.0, ui.FACE_SEMIBOLD, l.t.text))
+        v.text_box("text", text, .Fill, .Hug, centered(mut v, 16.0, ui.FACE_REGULAR, l.t.muted))
+    }
+}
+
+/// A small window on top of everything. A click beside it sends `beside`, Escape sends `escape`.
+pub fn dialog(mut v: ui.View<Msg>, l: Look, key: str, width: f32, pad: f32, move beside: Msg, move escape: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let dark = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.7)) })
+    v.stack(key, ui.Box { style: dark, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, move escape)
+        v.rect("beside", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), h: .Fill })
+        v.on_click(move beside)
+        v.decorative()
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            let st = v.style(ui.Style {
+                overlay: true, blocks_input: true, bg: .Some(l.popup), border_w: 1.0, border: .Some(l.button)
+                radius: 12.0, clip_children: true
+            })
+            v.col("panel", ui.Box { style: st, w: fixed(width), pad: ui.Insets.all(pad) }) { mut v =>
+                v.describe_dialog()
+                body(mut v)
+            }
+        }
+    }
+}

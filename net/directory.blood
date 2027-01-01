@@ -8,7 +8,16 @@ namespace blood_discord.net
 @derive(Copy, Eq, Show) pub enum ChannelKind { Text, Announcement, Voice, Stage, Forum }
 
 /// A channel as the window shows it.
-@derive(Eq, Show) pub struct Channel { pub id: u64, pub name: str, pub kind: ChannelKind, pub can_send: bool = true, pub can_join: bool = true }
+@derive(Eq, Show) pub struct Channel {
+    pub id: u64
+    pub name: str
+    pub kind: ChannelKind
+    pub can_send: bool = true
+    pub can_join: bool = true
+    /// Which messages this account wants to hear about.
+    pub alerts: Alerts = Alerts.Mentions
+    pub muted: bool = false
+}
 
 /// Channels under one heading. The heading with ID 0 is for channels without a category.
 @derive(Eq, Show) pub struct Category { pub id: u64, pub name: str, pub channels: Vec<Channel> }
@@ -22,6 +31,8 @@ namespace blood_discord.net
     pub icon: str = ""
     /// Whether the server wants notifications for every message, not only for mentions.
     pub noisy: bool = false
+    /// Whether this account doesn't want to hear about messages to everyone.
+    pub no_everyone: bool = false
 }
 
 priv const ADMINISTRATOR: u64 = 1 << 3
@@ -45,6 +56,8 @@ priv struct RawChannel {
     parent: u64
     position: i64
     hidden: bool
+    /// The newest message.
+    last: u64
     overwrites: Vec<Overwrite>
 }
 
@@ -93,6 +106,7 @@ priv fn read_channel(v: std.json.Value) -> RawChannel {
         parent: id_at(v, "parent_id")
         position: number(v, "position")
         hidden: (number_at(v, "flags") ?? 0) & OBFUSCATED != 0
+        last: id_at(v, "last_message_id")
         overwrites: each(v, "permission_overwrites", read_overwrite)
     }
 }
@@ -102,25 +116,50 @@ priv fn read_my_roles(member: std.json.Value) -> Vec<u64> {
     each(member, "roles") { x => std.num.parse_u64(x.as_str() ?? "") ?? 0 }
 }
 
-priv fn read_guild(d: std.json.Value, me: u64) -> Guild {
-    let my_roles: Vec<u64> = []
-    if d.get_view("members") is .Some(members) {
-        for i in 0..members.len() {
-            let .Some(member) = members.at_view(i) else { continue }
-            let .Some(user) = member.get_view("user") else { continue }
-            if id_at(user, "id") == me { my_roles = read_my_roles(member) }
-        }
+/// Our roles, if we are in this list of members.
+priv fn roles_in(members: std.json.Value, me: u64) -> Option<Vec<u64>> {
+    for i in 0..members.len() {
+        let .Some(member) = members.at_view(i) else { continue }
+        let id = if member.get_view("user") is .Some(user) { id_at(user, "id") } else { id_at(member, "user_id") }
+        if id == me { return .Some(read_my_roles(member)) }
     }
+    .None
+}
+
+/// Reads a server. User accounts get some of its details in `properties`.
+priv fn read_guild(d: std.json.Value, me: u64) -> Guild {
+    if d.get_view("properties") is .Some(x) { build_guild(d, x, me) } else { build_guild(d, d, me) }
+}
+
+priv fn build_guild(d: std.json.Value, about: std.json.Value, me: u64) -> Guild {
     Guild {
         id: id_at(d, "id")
-        name: text_at(d, "name")
-        owner: id_at(d, "owner_id")
-        icon: text_at(d, "icon")
-        noisy: number_at(d, "default_message_notifications") == .Some(0)
-        my_roles
+        name: text_at(about, "name")
+        owner: id_at(about, "owner_id")
+        icon: text_at(about, "icon")
+        noisy: number_at(about, "default_message_notifications") == .Some(0)
+        my_roles: if d.get_view("members") is .Some(members) { roles_in(members, me) ?? [] } else { [] }
         roles: each(d, "roles", read_role)
         channels: each(d, "channels", read_channel)
     }
+}
+
+/// The servers a user account gets right at the login. Bots get them later, one by one; until then
+/// they are marked as unavailable.
+priv fn read_guilds(d: std.json.Value, me: u64) -> Vec<Guild> {
+    let out: Vec<Guild> = []
+    let .Some(list) = d.get_view("guilds") else { return out }
+    for i in 0..list.len() {
+        let .Some(x) = list.at_view(i) else { continue }
+        if flag(x, "unavailable") { continue }
+        let guild = read_guild(x, me)
+        // Our own roles can come in a list of their own, in the same order as the servers.
+        if d.get_view("merged_members") is .Some(all) && all.at_view(i) is .Some(members) {
+            if roles_in(members, me) is .Some(roles) { guild.my_roles = roles }
+        }
+        out.push(guild)
+    }
+    out
 }
 
 /// What `me` may do in the whole server.
@@ -209,6 +248,14 @@ pub fn Directory.servers(d: Directory) -> Vec<Server> {
     out
 }
 
+/// The newest message of a channel, or 0.
+pub fn Directory.last_message(d: Directory, channel: u64) -> u64 {
+    for g in d.guilds {
+        if g.channels.find({ c => c.id == channel }) is .Some(c) { return c.last }
+    }
+    0
+}
+
 /// Adds `item`, or puts it in place of the one with the same ID.
 priv fn put_channel(mut list: Vec<RawChannel>, move item: RawChannel) {
     list.retain { x => x.id != item.id }
@@ -220,9 +267,10 @@ pub fn Directory.on_event(mut d: Directory, name: str, v: std.json.Value) -> boo
     if name == "READY" {
         d.guilds.clear()
         if v.get_view("user") is .Some(user) { d.me = id_at(user, "id") }
+        d.guilds = read_guilds(v, d.me)
         return true
     }
-    let unavailable = if v.get_view("unavailable") is .Some(x) { x.as_bool() ?? false } else { false }
+    let unavailable = flag(v, "unavailable")
     if name == "GUILD_CREATE" {
         if unavailable { return false }
         let guild = read_guild(v, d.me)
@@ -241,6 +289,11 @@ pub fn Directory.on_event(mut d: Directory, name: str, v: std.json.Value) -> boo
         }
         // "Unavailable" means Discord has an outage there. We are still a member.
         "GUILD_DELETE" => if unavailable { return false } else { let _ = d.guilds.try_remove(at) }
+        "MESSAGE_CREATE" => {
+            let channel = id_at(v, "channel_id")
+            if d.guilds[at].channels.find_index({ c => c.id == channel }) is .Some(i) { d.guilds[at].channels[i].last = id_at(v, "id") }
+            return false
+        }
         "CHANNEL_CREATE" | "CHANNEL_UPDATE" => put_channel(mut d.guilds[at].channels, read_channel(v))
         "CHANNEL_DELETE" => {
             let gone = id_at(v, "id")

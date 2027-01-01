@@ -18,10 +18,20 @@ fn example_server(id: u64) -> blood_discord.net.Server {
     }
 }
 
+fn made_up_chats() -> Vec<blood_discord.net.Chat> {
+    [
+        blood_discord.net.Chat { id: 3, name: "Film night", people: 4 }
+        blood_discord.net.Chat { id: 4, name: "A group whose name is far too long to fit into this narrow column", people: 7 }
+        blood_discord.net.Chat { id: 5, name: "Zoë ✨", muted: true }
+    ]
+}
+
 fn hear(mut s: State, move news: blood_discord.net.News) { s.learn(news) }
 
 /// Clicks the thing with this key and lets the window react.
 fn click(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    // The test may have changed the state behind the window's back.
+    w.invalidate()
     let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw)
     w.input_with(mut s, .Activate { id }, draw) { mut s, move msg, move cmds =>
         on(mut s, msg, mut cmds)
@@ -30,39 +40,43 @@ fn click(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) {
 }
 
 test "clicking opens servers, channels, categories and conversations" {
-    let s = State { dms: example_dms() }
+    let s = State { dms: made_up_chats() }
     hear(mut s, .Servers([example_server(20), example_server(30)]))
     let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
-    let root = ui.key("root")
+    let root = body_id().child("left").child("lists")
     let servers = root.child("rail").child("servers")
     click(mut w, mut s, servers.child("s30").child("face"))
     assert s.place == Place.Server(30) && s.picked == 1
-    let list = root.child("side").child("list30")
+    let list = root.child("side").child("in").child("list30")
     click(mut w, mut s, list.child("c2"))
     assert s.picked == 2
+    // The question about joining covers everything else until it is answered.
+    click(mut w, mut s, list.child("h9"))
+    assert s.folded.is_empty()
+    tap(mut s, .DontJoin)
     click(mut w, mut s, list.child("h9"))
     assert s.folded == [9]
     click(mut w, mut s, list.child("h9"))
     assert s.folded.is_empty()
     click(mut w, mut s, root.child("rail").child("dms").child("face"))
     assert s.place == Place.Dms && s.picked == 0
-    click(mut w, mut s, root.child("side").child("list").child("d3"))
+    click(mut w, mut s, root.child("side").child("in").child("list").child("d3"))
     assert s.picked == 3
-    // Only text channels were asked for, and each only once.
-    assert s.asks.len() == 1
+    // Only text channels and conversations were asked for, and each only once.
+    assert s.asks.len() == 2
 }
 
 test "losing the connection keeps the channels" {
-    let s = State { dms: example_dms() }
+    let s = State { dms: made_up_chats() }
     hear(mut s, .Servers([example_server(20)]))
     hear(mut s, .Status(.Waiting { why: "x", seconds: 5 }))
     let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
-    click(mut w, mut s, ui.key("root").child("side").child("list20").child("c2"))
+    click(mut w, mut s, body_id().child("left").child("lists").child("side").child("in").child("list20").child("c2"))
     assert s.picked == 2
 }
 
 test "the first server opens by itself, and a deleted one closes" {
-    let s = State { dms: example_dms() }
+    let s = State { dms: made_up_chats() }
     hear(mut s, .Servers([example_server(20), example_server(30)]))
     assert s.place == Place.Server(20) && s.picked == 1
     hear(mut s, .Servers([example_server(30)]))
@@ -72,9 +86,9 @@ test "the first server opens by itself, and a deleted one closes" {
 }
 
 test "a server arriving later does not pull the user away" {
-    let s = State { dms: example_dms(), chosen: true, picked: 2 }
+    let s = State { dms: made_up_chats(), chosen: true, picked: 3 }
     hear(mut s, .Servers([example_server(20)]))
-    assert s.place == Place.Dms && s.picked == 2
+    assert s.place == Place.Dms && s.picked == 3
 }
 
 test "servers and people without a picture get initials" {
@@ -93,8 +107,8 @@ fn said(id: u64, text: str) -> blood_discord.net.Message {
 
 /// A window with channel 1 of server 20 open, and messages 10 and 11 in it. We are person 7.
 fn chatting() -> State {
-    let s = State { dms: example_dms(), seed: "s" }
-    hear(mut s, .Me { id: 7, name: "tester" })
+    let s = State { dms: made_up_chats(), seed: "s" }
+    hear(mut s, .Me { id: 7, name: "tester", avatar: "", bot: true, app: 9 })
     hear(mut s, .Servers([example_server(20)]))
     hear(mut s, .History { channel: 1, before: 0, messages: [said(10, "a"), said(11, "b")] })
     s.asks.clear()
@@ -214,13 +228,13 @@ test "we are told about messages only when it makes sense" {
     call.calls_me = true
     hear(mut s, .Message(call))
     assert s.notices == [Notice { title: "Mara in #general", text: "hey" }]
-    // Somebody writes to us directly. That replaces the made-up conversations.
+    // Somebody writes to us directly for the first time.
     let direct = said(15, "psst")
     direct.guild = 0
     direct.channel = 77
     hear(mut s, .Message(direct))
     assert s.notices.len() == 2 && s.unread == [77]
-    assert s.dms == [Dm { id: 77, name: "Mara", people: 1 }]
+    assert s.dms.len() == 4 && s.dms[0] == blood_discord.net.Chat { id: 77, name: "Mara", person: 5, last: 15 }
 }
 
 test "notifications are bundled and show text as written" {

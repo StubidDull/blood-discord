@@ -1,0 +1,257 @@
+/// What only user accounts have: conversations, what was read already, mute settings and blocked
+/// people. Discord has no official description of this, so everything that is missing or looks
+/// different is simply left out.
+/// These functions only change `Account`; they never touch the network.
+namespace blood_discord.net
+
+/// A conversation outside of servers. `id` is its channel.
+@derive(Eq, Show, std.Json) pub struct Chat {
+    pub id: u64
+    pub name: str
+    /// Where the picture is, or "".
+    pub icon: str = ""
+    /// Who the other one is, or 0 in groups.
+    pub person: u64 = 0
+    /// 1 for a conversation with one person. Groups count us too.
+    pub people: u64 = 1
+    /// The newest message.
+    pub last: u64 = 0
+    pub muted: bool = false
+}
+
+/// Which messages of a channel are worth a notification.
+@derive(Copy, Eq, Show) pub enum Alerts { All, Mentions, Nothing }
+
+/// A "mute" that ends at `until` (seconds since 1970), or never if that is 0.
+@derive(Copy) priv struct Silence { on: bool = false, until: i64 = 0 }
+
+@derive(Copy) priv struct Rule { channel: u64, level: u64, silence: Silence }
+
+/// The notification settings for one server, or for all conversations if `guild` is 0.
+priv struct Rules { guild: u64, level: u64, silence: Silence, no_everyone: bool, channels: Vec<Rule> }
+
+pub struct Account {
+    priv chats: Vec<Chat> = []
+    /// People whose messages this account does not want to see.
+    pub blocked: Vec<u64> = []
+    /// The last message read in each channel.
+    priv read: Map<u64, u64> = Map.new()
+    priv rules: Vec<Rules> = []
+    /// The servers in the order this account put them.
+    priv order: Vec<u64> = []
+    /// Seconds since 1970. Whoever passes events on keeps this up to date.
+    pub wall: i64 = 0
+}
+
+/// Discord's numbers for the notification levels.
+priv const ALL: u64 = 0
+priv const MENTIONS: u64 = 1
+priv const INHERIT: u64 = 3
+/// Discord's number for "blocked" in the list of friends.
+priv const BLOCKED: u64 = 2
+
+priv fn as_id(x: std.json.Value) -> u64 { std.num.parse_u64(x.as_str() ?? "") ?? 0 }
+
+priv fn whole(x: std.json.Value) -> std.json.Value { x.clone() }
+
+/// Some lists come plain, others as {"entries": [...]}.
+priv fn each_entry<T>(v: std.json.Value, key: str, read: |std.json.Value| -> T) -> Vec<T> {
+    if v.get_view(key) is .Some(x) && x.get_view("entries") is .Some(_) { return each(x, "entries", read) }
+    each(v, key, read)
+}
+
+priv fn read_silence(v: std.json.Value) -> Silence {
+    let until: i64 = 0
+    if v.get_view("mute_config") is .Some(x) {
+        let end = std.time.parse_rfc3339(text_at(x, "end_time")) catch {
+            std.Malformed { .. } => std.time.Timestamp { ns: 0 }
+        }
+        until = end.ns / 1_000_000_000
+    }
+    Silence { on: flag(v, "muted"), until }
+}
+
+priv fn read_rule(v: std.json.Value) -> Rule {
+    Rule { channel: id_at(v, "channel_id"), level: number_at(v, "message_notifications") ?? INHERIT, silence: read_silence(v) }
+}
+
+priv fn read_rules(v: std.json.Value) -> Rules {
+    Rules {
+        guild: id_at(v, "guild_id")
+        level: number_at(v, "message_notifications") ?? INHERIT
+        silence: read_silence(v)
+        no_everyone: flag(v, "suppress_everyone")
+        channels: each(v, "channel_overrides", read_rule)
+    }
+}
+
+/// Reads a conversation. `users` are described apart from it in some versions of the login data.
+pub fn read_chat(v: std.json.Value, users: Map<u64, std.json.Value>) -> Option<Chat> {
+    let kind = number_at(v, "type") ?? 0
+    if kind != 1 && kind != 3 { return .None }
+    let others: Vec<std.json.Value> = each(v, "recipients", whole)
+    if others.len() == 0 {
+        for id in each(v, "recipient_ids", as_id) {
+            if users.lookup(id) is .Some(x) { others.push(x) }
+        }
+    }
+    let names: Vec<str> = []
+    for x in others { names.push(display_name(x)) }
+    let id = id_at(v, "id")
+    let name = text_at(v, "name")
+    if name.len() == 0 { name = std.text.join(names, ", ") }
+    let icon = ""
+    if kind == 1 {
+        if others.len() > 0 { icon = avatar_url(others[0]) }
+    } else {
+        let hash = text_at(v, "icon")
+        if hash.len() > 0 { icon = "https://cdn.discordapp.com/channel-icons/$id/$hash.png?size=64" }
+    }
+    .Some(Chat { id, name, icon, person: if kind == 1 && others.len() > 0 { id_at(others[0], "id") } else { 0 }, people: if kind == 1 { 1 } else { others.len() + 1 }, last: id_at(v, "last_message_id") })
+}
+
+priv fn Account.silent(a: Account, s: Silence) -> bool { s.on && (s.until == 0 || s.until > a.wall) }
+
+priv fn Account.rules_for(a: Account, guild: u64) -> Option<Rules> {
+    if a.rules.find_index({ r => r.guild == guild }) is .Some(at) { a.rules.get_cloned(at) } else { .None }
+}
+
+/// The settings for a server, or ones that change nothing.
+priv fn Account.rules_or_none(a: Account, guild: u64) -> Rules {
+    a.rules_for(guild) ?? Rules { guild, level: INHERIT, silence: Silence {}, no_everyone: false, channels: [] }
+}
+
+/// Whether this account muted a channel or its server.
+priv fn Account.muted(a: Account, r: Rules, channel: u64) -> bool {
+    // Muting all conversations at once isn't possible, so that switch only counts for servers.
+    if r.guild != 0 && a.silent(r.silence) { return true }
+    if r.channels.find({ x => x.channel == channel }) is .Some(x) { a.silent(x.silence) } else { false }
+}
+
+/// What this account wants to hear about in a channel. `noisy` is the server's own suggestion.
+priv fn Rules.alerts(r: Rules, channel: u64, noisy: bool) -> Alerts {
+    let level = INHERIT
+    if r.channels.find({ x => x.channel == channel }) is .Some(x) { level = x.level }
+    if level == INHERIT { level = r.level }
+    match level {
+        ALL => .All
+        MENTIONS => .Mentions
+        INHERIT => if noisy { .All } else { .Mentions }
+        _ => .Nothing
+    }
+}
+
+/// Puts servers into this account's order and adds its notification settings.
+pub fn Account.arrange(a: Account, mut servers: Vec<Server>) {
+    for i in 0..servers.len() {
+        let rules = a.rules_or_none(servers[i].id)
+        let noisy = servers[i].noisy
+        servers[i].no_everyone = rules.no_everyone
+        for c in 0..servers[i].categories.len() {
+            for x in 0..servers[i].categories[c].channels.len() {
+                let id = servers[i].categories[c].channels[x].id
+                servers[i].categories[c].channels[x].muted = a.muted(rules, id)
+                servers[i].categories[c].channels[x].alerts = rules.alerts(id, noisy)
+            }
+        }
+    }
+    // Servers Discord has no place for yet are new. They go on top, as in the official app.
+    servers.sort_by_key { s => if a.order.find_index({ x => x == s.id }) is .Some(at) { (at + 1, s.id) } else { (0u64, s.id) } }
+}
+
+/// The conversations, newest first.
+pub fn Account.chats(a: Account) -> Vec<Chat> {
+    let out: Vec<Chat> = []
+    let rules = a.rules_or_none(0)
+    for c in a.chats {
+        let x = c.clone()
+        x.muted = a.muted(rules, x.id)
+        out.push(x)
+    }
+    // A new conversation has no message yet, but its own ID tells when it began.
+    out.sort_by_key { c => std.u64.MAX - std.num.max(c.last, c.id) }
+    out
+}
+
+/// Whether message `last` of a channel is newer than what was read. Channels that were never
+/// opened don't count.
+pub fn Account.is_unread(a: Account, channel: u64, last: u64) -> bool {
+    if a.read.lookup(channel) is .Some(id) { last > id } else { false }
+}
+
+priv fn read_order(settings: std.json.Value) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for folder in each(settings, "guild_folders", whole) {
+        for id in each(folder, "guild_ids", as_id) { order.push(id) }
+    }
+    if order.len() > 0 { return order }
+    each(settings, "guild_positions", as_id)
+}
+
+priv fn is_blocked(v: std.json.Value) -> bool { number_at(v, "type") == .Some(BLOCKED) || flag(v, "user_ignored") }
+
+/// Updates the account from one of Discord's events. Returns whether anything shown may have changed.
+pub fn Account.on_event(mut a: Account, name: str, v: std.json.Value) -> bool {
+    match name {
+        "READY" => {
+            let users: Map<u64, std.json.Value> = Map.new()
+            for x in each(v, "users", whole) { users.insert(id_at(x, "id"), x.clone()) }
+            a.chats.clear()
+            for x in each(v, "private_channels", whole) {
+                if read_chat(x, users) is .Some(chat) { a.chats.push(chat) }
+            }
+            a.blocked.clear()
+            for x in each(v, "relationships", whole) {
+                if is_blocked(x) { a.blocked.push(id_at(x, "id")) }
+            }
+            a.read = Map.new()
+            for x in each_entry(v, "read_state", whole) {
+                // Other numbers stand for things that are not channels.
+                if (number_at(x, "read_state_type") ?? 0) == 0 { a.read.insert(id_at(x, "id"), id_at(x, "last_message_id")) }
+            }
+            a.rules = each_entry(v, "user_guild_settings", read_rules)
+            a.order = if v.get_view("user_settings") is .Some(x) { read_order(x) } else { [] }
+        }
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
+            let .Some(chat) = read_chat(v, Map.new()) else { return false }
+            if a.chats.find({ c => c.id == chat.id }) is .Some(old) {
+                chat.last = std.num.max(chat.last, old.last)
+                if chat.name.len() == 0 { chat.name = old.name.clone() }
+            }
+            a.chats.retain { c => c.id != chat.id }
+            a.chats.push(chat)
+        }
+        "CHANNEL_DELETE" => {
+            let gone = id_at(v, "id")
+            let before = a.chats.len()
+            a.chats.retain { c => c.id != gone }
+            return a.chats.len() != before
+        }
+        "MESSAGE_CREATE" => {
+            let channel = id_at(v, "channel_id")
+            let .Some(at) = a.chats.find_index { c => c.id == channel } else { return false }
+            a.chats[at].last = id_at(v, "id")
+        }
+        "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" => {
+            let channel = id_at(v, "channel_id")
+            let .Some(at) = a.chats.find_index { c => c.id == channel } else { return false }
+            if name == "CHANNEL_RECIPIENT_ADD" { a.chats[at].people += 1 } else if a.chats[at].people > 1 { a.chats[at].people -= 1 }
+        }
+        "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" | "RELATIONSHIP_REMOVE" => {
+            let id = id_at(v, "id")
+            a.blocked.retain { x => x != id }
+            if name != "RELATIONSHIP_REMOVE" && is_blocked(v) { a.blocked.push(id) }
+        }
+        "USER_GUILD_SETTINGS_UPDATE" => {
+            let rules = read_rules(v)
+            a.rules.retain { r => r.guild != rules.guild }
+            a.rules.push(rules)
+        }
+        "MESSAGE_ACK" => {
+            if (number_at(v, "ack_type") ?? 0) == 0 { a.read.insert(id_at(v, "channel_id"), id_at(v, "message_id")) }
+            return false
+        }
+        _ => return false
+    }
+    true
+}

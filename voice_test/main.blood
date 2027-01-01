@@ -26,7 +26,7 @@ priv fn serve_gateway(mut conn: http.WsConn, mut g: blood_discord.net.Gateway, w
 priv fn find_seat(mut conn: http.WsConn, mut g: blood_discord.net.Gateway) -> blood_discord.net.Seat
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls } fails { blood_discord.net.Stop } {
     while g.me == 0 { serve_gateway(mut conn, mut g, 100 * MS)? }
-    say("Logged in as ${g.bot_name}.")
+    say("Logged in as ${g.own_name}.")
     say("Waiting for you: join a voice channel on your server ...")
     loop {
         if g.someone() is .Some(seat) { return seat }

@@ -1,4 +1,4 @@
-/// The main connection to Discord: log in as a bot, keep track of servers and channels, see who
+/// The main connection to Discord: log in, keep track of servers and channels, see who
 /// is in which voice channel, and ask to join one.
 /// These functions only change `Gateway` and fill its `outbox`; they never touch the network.
 namespace blood_discord.net
@@ -21,15 +21,23 @@ pub struct VoiceTicket { pub guild: u64, pub endpoint: str, pub token: std.Redac
 
 pub struct Gateway {
     priv token: std.Redacted<str>
-    /// What we want to hear about.
+    /// Whether we log in as a user account.
+    pub user: bool = false
+    /// What we want to hear about. Discord decides that itself for user accounts.
     pub intents: u64 = ONLY_VOICE
     /// News about messages. Whoever reads it empties it.
     pub mail: Vec<Event> = []
     pub me: u64 = 0
-    pub bot_name: str = ""
+    pub own_name: str = ""
+    pub own_avatar: str = ""
+    /// The bot's application, for the link that invites it.
+    pub app: u64 = 0
     pub directory: Directory = Directory {}
-    /// Set when `directory` changed. Whoever shows it sets this back.
+    pub account: Account = Account {}
+    /// Set when `directory` or `account` changed. Whoever shows it sets this back.
     pub changed: bool = false
+    /// Channels that were read on another device, or marked as unread there. Whoever reads it empties it.
+    pub reads: Vec<(u64, bool)> = []
     /// Everyone in a voice channel, including us.
     pub people: Vec<Person> = []
     /// Set when `people` changed. Whoever shows it sets this back.
@@ -41,6 +49,12 @@ pub struct Gateway {
     pub outbox: Vec<Outgoing> = []
     /// Set when the connection can't continue.
     pub ended: Option<str> = .None
+    /// Set when Discord wants something from the user first.
+    pub refused: Option<str> = .None
+    /// The name of this connection. Calls on the user's other devices have another one.
+    priv own_session: str = ""
+    /// The server where this app is in a call, or 0.
+    priv seated: u64 = 0
     priv last_seq: Option<u64> = .None
     priv beat_ns: u64 = 0
     priv next_beat: u64 = 0
@@ -100,7 +114,9 @@ pub fn Gateway.still_there(g: Gateway, seat: Seat) -> bool {
 
 priv fn Gateway.identify(mut g: Gateway) {
     let token = quoted(g.token.expose().to_owned())
-    g.outbox.push(Outgoing.Text("{\"op\":2,\"d\":{\"token\":$token,\"intents\":${g.intents},\"properties\":{\"os\":\"linux\",\"browser\":\"blood_discord\",\"device\":\"blood_discord\"}}}"))
+    let intents = if g.user { "" } else { "\"intents\":${g.intents}," }
+    // We say who we are and don't pretend to be one of Discord's own apps.
+    g.outbox.push(Outgoing.Text("{\"op\":2,\"d\":{\"token\":$token,$intents\"properties\":{\"os\":\"linux\",\"browser\":\"blood_discord\",\"device\":\"blood_discord\"}}}"))
 }
 
 priv fn flag(v: std.json.Value, key: str) -> bool {
@@ -108,7 +124,7 @@ priv fn flag(v: std.json.Value, key: str) -> bool {
 }
 
 /// Fills in name and picture from a description of a member.
-priv fn describe(mut p: Person, member: std.json.Value) {
+pub fn describe(mut p: Person, member: std.json.Value) {
     let .Some(user) = member.get_view("user") else { return }
     let nick = text_at(member, "nick")
     p.name = if nick.len() > 0 { nick } else { display_name(user) }
@@ -121,8 +137,16 @@ priv fn Gateway.place(mut g: Gateway, state: std.json.Value, guild: u64) {
     let user = id_at(state, "user_id")
     let channel = id_at(state, "channel_id")
     if user == g.me {
-        g.session_id = text_at(state, "session_id")
-        g.own.push(OwnPlace { guild, channel, session_id: g.session_id.clone() })
+        let session = text_at(state, "session_id")
+        if g.own_session.len() == 0 || session == g.own_session {
+            g.session_id = session
+            g.seated = if channel == 0 { 0 } else { guild }
+            g.own.push(OwnPlace { guild, channel, session_id: g.session_id.clone() })
+        } else if channel != 0 && g.seated != 0 {
+            // The user went into a call on another device. Discord allows only one, so ours is over.
+            g.own.push(OwnPlace { guild: g.seated, channel: 0, session_id: "" })
+            g.seated = 0
+        }
     }
     g.people_changed = true
     let known = g.people.find_index { p => p.user == user && p.guild == guild }
@@ -148,24 +172,75 @@ priv fn Gateway.seat_all(mut g: Gateway, d: std.json.Value) {
             if states.at_view(i) is .Some(s) { g.place(s, guild) }
         }
     }
-    if d.get_view("members") is .Some(members) {
-        for i in 0..members.len() {
-            let .Some(m) = members.at_view(i) else { continue }
-            let .Some(user) = m.get_view("user") else { continue }
-            let id = id_at(user, "id")
-            if g.people.find_index({ p => p.user == id && p.guild == guild }) is .Some(at) { describe(mut g.people[at], m) }
+    if d.get_view("members") is .Some(members) { g.name_people(members, guild) }
+}
+
+/// Fills in the names of people in voice channels from a list of members.
+priv fn Gateway.name_people(mut g: Gateway, members: std.json.Value, guild: u64) {
+    for i in 0..members.len() {
+        let .Some(m) = members.at_view(i) else { continue }
+        let .Some(user) = m.get_view("user") else { continue }
+        let id = id_at(user, "id")
+        if g.people.find_index({ p => p.user == id && p.guild == guild }) is .Some(at) { describe(mut g.people[at], m) }
+    }
+}
+
+/// The servers as the window shows them.
+pub fn Gateway.servers(g: Gateway) -> Vec<Server> {
+    let out = g.directory.servers()
+    g.account.arrange(mut out)
+    out
+}
+
+/// Channels and conversations with messages this account has not read. Muted ones don't count.
+pub fn Gateway.unread(g: Gateway) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in g.account.chats() {
+        if !c.muted && g.account.is_unread(c.id, c.last) { out.push(c.id) }
+    }
+    for s in g.servers() {
+        for c in s.categories {
+            for x in c.channels {
+                if !x.muted && (x.kind == .Text || x.kind == .Announcement) && g.account.is_unread(x.id, g.directory.last_message(x.id)) { out.push(x.id) }
+            }
         }
+    }
+    out
+}
+
+/// What a user account learns at the login.
+priv fn Gateway.on_ready(mut g: Gateway, d: std.json.Value) {
+    if d.get_view("user") is .Some(user) {
+        g.me = id_at(user, "id")
+        g.own_name = if g.user { display_name(user) } else { text_at(user, "username") }
+        g.own_avatar = avatar_url(user)
+    }
+    if d.get_view("application") is .Some(x) { g.app = id_at(x, "id") }
+    g.own_session = text_at(d, "session_id")
+    if text_at(d, "required_action").len() > 0 {
+        g.refused = .Some("Discord wants you to confirm something for this account. Open the official app, do what it asks, and then start this app again.")
+    }
+    g.people.clear()
+    g.people_changed = true
+    let .Some(list) = d.get_view("guilds") else { return }
+    for i in 0..list.len() {
+        let .Some(x) = list.at_view(i) else { continue }
+        if flag(x, "unavailable") { continue }
+        g.seat_all(x)
+        if d.get_view("merged_members") is .Some(all) && all.at_view(i) is .Some(members) { g.name_people(members, id_at(x, "id")) }
     }
 }
 
 priv fn Gateway.on_event(mut g: Gateway, name: str, d: std.json.Value) {
     if g.directory.on_event(name, d) { g.changed = true }
+    if g.user && g.account.on_event(name, d) { g.changed = true }
     match name {
-        "READY" => {
-            if d.get_view("user") is .Some(user) {
-                g.me = id_at(user, "id")
-                g.bot_name = text_at(user, "username")
-            }
+        "READY" => g.on_ready(d)
+        "MESSAGE_ACK" => if g.user && (number_at(d, "ack_type") ?? 0) == 0 {
+            let channel = id_at(d, "channel_id")
+            let last = g.directory.last_message(channel)
+            if g.account.chats.find({ c => c.id == channel }) is .Some(c) { last = c.last }
+            g.reads.push((channel, last > id_at(d, "message_id")))
         }
         "GUILD_CREATE" => g.seat_all(d)
         "GUILD_DELETE" => {
@@ -217,12 +292,12 @@ pub fn Gateway.on_text(mut g: Gateway, message: str, now: u64) {
 /// Why Discord closed the main connection, and whether trying again can help.
 pub fn closed_by_discord(code: u16, reason: str) -> Stop {
     let why = match code {
-        4004 => "Discord did not accept the bot token. Store it again (see README)."
-        4014 => "The bot may not read messages yet. Switch on \"Message Content Intent\" for it in Discord's developer portal (see README)."
+        4004 => "Discord did not accept the token."
+        4014 => "The bot may not read messages yet. Switch on \"Message Content Intent\" on its Bot page in the developer portal, save, and log in again."
         4013 => "Discord did not accept the requested bot permissions."
         0 => "The connection was lost."
         _ => "Discord closed the connection (code $code $reason)."
     }
     // https://docs.discord.com/developers/topics/opcodes-and-status-codes
-    Stop { why, retry: code != 4004 && !(code >= 4010 && code <= 4014) }
+    Stop { why, retry: code != 4004 && !(code >= 4010 && code <= 4014), dead: code == 4004 }
 }

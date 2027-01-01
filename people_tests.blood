@@ -1,0 +1,126 @@
+namespace blood_discord
+
+fn mara() -> blood_discord.net.Person { blood_discord.net.Person { user: 5, guild: 20, channel: 0, name: "Mara" } }
+
+test "writing to someone first" {
+    let s = chatting()
+    s.dms.clear()
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    let card = ui.key("root").child("person").child("center").child("panel").child("text")
+    tap(mut s, .Show(mara()))
+    click(mut w, mut s, card.child("write"))
+    click(mut w, mut s, card.child("write"))
+    assert s.meeting && s.asks.len() == 1
+    if s.asks[0] is .Meet { user } { assert user == 5 } else { assert false }
+    hear(mut s, .NotMet("No."))
+    assert !s.meeting && s.trouble == "No." && s.shown is .Some(_)
+    tap(mut s, .Write(5))
+    hear(mut s, .Met(blood_discord.net.Chat { id: 77, name: "Mara", person: 5 }))
+    assert s.place == Place.Dms && s.picked == 77 && s.can_write() && s.shown is .None
+    // The second time no request is needed.
+    s.asks.clear()
+    tap(mut s, .Open(Place.Server(20)))
+    tap(mut s, .Write(5))
+    assert s.picked == 77
+    for a in s.asks { if a is .Meet { .. } { assert false } }
+}
+
+test "a name in the chat leads to the person, but not for bots or ourselves" {
+    let s = chatting()
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    click(mut w, mut s, log_id(1).child("m10").child("in").child("line").child("body").child("head").child("name"))
+    if s.shown is .Some(p) { assert p.user == 5 && p.name == "Mara" } else { assert false }
+    let other = mara()
+    other.bot = true
+    assert s.can_meet(mara()) && !s.can_meet(other)
+    other = mara()
+    other.user = 7
+    assert !s.can_meet(other)
+    // User accounts never write to strangers with this app.
+    s.bot = false
+    assert !s.can_meet(mara())
+    tap(mut s, .Write(99))
+    assert !s.meeting
+}
+
+test "finding people by name" {
+    let s = chatting()
+    tap(mut s, .Open(Place.Dms))
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+    let list = body_id().child("left").child("lists").child("side").child("in").child("list").child("finder")
+    press(mut w, mut s, .Focus { id: list.child("find") })
+    press(mut w, mut s, .Commit { text: "ma" })
+    press(mut w, mut s, .Key { key: .Enter })
+    press(mut w, mut s, .Key { key: .Enter })
+    assert s.finding && s.asks.len() == 1
+    if s.asks[0] is .Find { text, servers } { assert text == "ma" && servers == [20] } else { assert false }
+    // Mara wrote in the chat before, so we know her even if Discord's search misses her.
+    let other = mara()
+    other.user = 6
+    other.name = "Maximilian"
+    hear(mut s, .Found(blood_discord.net.Search { people: [other], whole: false }))
+    if s.found is .Some(found) { assert found.len() == 2 && found[1].user == 6 } else { assert false }
+    click(mut w, mut s, list.child("f5"))
+    if s.shown is .Some(p) { assert p.user == 5 } else { assert false }
+}
+
+test "a bot's conversations survive closing the app" {
+    let s = chatting()
+    s.dms.clear()
+    let direct = said(15, "psst")
+    direct.guild = 0
+    direct.channel = 77
+    hear(mut s, .Message(direct))
+    s.settle()
+    assert s.book_changed
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/chats.json", std.json.encode(s.book))?
+        assert load_book("/chats.json") == s.book && load_book("/none.json") == Book {}
+    }
+    // What was written isn't kept, only that there is a conversation.
+    assert !std.json.encode(s.book).contains("psst")
+    s.book_changed = false
+    s.settle()
+    assert !s.book_changed
+
+    // The next start. Somebody wrote in the meantime.
+    let t = State { book: s.book.clone() }
+    hear(mut t, .Me { id: 7, name: "tester", avatar: "", bot: true, app: 9 })
+    assert t.dms.len() == 1 && t.dms[0].name == "Mara" && t.unread == [77] && t.asks.len() == 1
+    t.unread.clear()
+    hear(mut t, .Latest { channel: 77, last: 15 })
+    assert t.unread.len() == 0
+    hear(mut t, .Latest { channel: 77, last: 16 })
+    assert t.unread == [77] && t.dms[0].last == 16
+    // Another bot has other conversations. The first one's stay in the book.
+    hear(mut t, .LoggedOut { why: "", again: false, stored: true })
+    hear(mut t, .Me { id: 8, name: "other", avatar: "", bot: true, app: 9 })
+    t.settle()
+    assert t.dms.len() == 0 && t.book.bots.len() == 2
+}
+
+test "the newest conversation is on top" {
+    let s = chatting()
+    s.dms.clear()
+    for channel in [77u64, 78, 77] {
+        s.sent += 1
+        let m = said(1000 + s.sent, "x")
+        m.guild = 0
+        m.channel = channel
+        hear(mut s, .Message(m))
+    }
+    assert s.dms.len() == 2 && s.dms[0].id == 77
+}
+
+test "the link that invites the bot" {
+    let s = chatting()
+    assert s.invite() == "https://discord.com/oauth2/authorize?client_id=9&scope=bot&permissions=36801536"
+    hear(mut s, .Servers([]))
+    hear(mut s, .Status(.Online))
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    let buttons = body_id().child("main").child("lonely").child("invite")
+    click(mut w, mut s, buttons.child("open"))
+    click(mut w, mut s, buttons.child("copy"))
+    assert s.links == [s.invite()] && s.copy == s.invite()
+}

@@ -5,7 +5,7 @@ test "the bot logs in, sees people in voice channels and gets a ticket" {
     g.on_text("{\"op\":10,\"d\":{\"heartbeat_interval\":1000}}", 0)
     assert g.outbox.len() == 1
     g.on_text("{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"user\":{\"id\":\"10\",\"username\":\"tester\"}}}", 0)
-    assert g.me == 10 && g.bot_name == "tester"
+    assert g.me == 10 && g.own_name == "tester"
     g.on_text("{\"op\":0,\"s\":2,\"t\":\"GUILD_CREATE\",\"d\":{\"id\":\"20\",\"voice_states\":[{\"user_id\":\"50\",\"channel_id\":\"30\",\"self_mute\":true}],\"members\":[{\"nick\":\"Jo\",\"user\":{\"id\":\"50\",\"username\":\"jonas\"}}]}}", 0)
     assert g.people == [Person { user: 50, guild: 20, channel: 30, name: "Jo", muted: true }]
     g.on_text("{\"op\":0,\"s\":3,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"60\",\"channel_id\":\"30\",\"member\":{\"user\":{\"username\":\"music\",\"bot\":true}}}}", 0)
@@ -53,6 +53,7 @@ test "a connection that stops answering is given up" {
 
 test "we only try again when it can help, and wait longer each time" {
     assert !closed_by_discord(4004, "").retry && !closed_by_discord(4014, "").retry
+    assert closed_by_discord(4004, "").dead && !closed_by_discord(4014, "").dead
     assert closed_by_discord(4009, "").retry && closed_by_discord(0, "").retry
     assert next_wait(0, false) == 5 && next_wait(5, false) == 10
     assert next_wait(200, false) == 300 && next_wait(300, true) == 5

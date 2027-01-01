@@ -1,25 +1,58 @@
 /// Requests to Discord besides the main connection: older messages, sending, and pictures.
 namespace blood_discord.net
 
-/// Something the window wants from Discord.
+/// Something the window wants from Discord. The first two come from the main connection.
 pub enum Ask {
+    /// Use this account from now on.
+    Use(Login)
+    Forget
+    /// The user has read a channel up to this message.
+    Seen { channel: u64, message: u64 }
+    /// Open a conversation with this person. They notice nothing until we write.
+    Meet { user: u64 }
+    /// Look for people whose name starts with `text` on these servers.
+    Find { text: str, servers: Vec<u64> }
+    /// Ask for the newest message of a conversation, to notice what came while the app was closed.
+    Check { channel: u64 }
     /// The newest messages of a channel, or those before message `before` if it is not 0.
     History { channel: u64, before: u64 }
     Send { channel: u64, text: str, tag: str }
 }
 
 priv const API: str = "https://discord.com/api/v10"
-/// Discord asks for this form. It holds nothing personal.
-priv const AGENT: str = "DiscordBot (blood_discord, 0.1)"
+/// How we introduce ourselves. Discord asks bots for this form. Neither holds anything personal.
+priv const BOT_AGENT: str = "DiscordBot (blood_discord, 0.1)"
+priv const USER_AGENT: str = "blood_discord/0.1"
 /// How many messages we ask for at once.
 pub const PAGE: u64 = 50
 /// We wait this long at most when Discord says "slow down". Anything longer is an error.
 priv const PATIENCE: f64 = 60.0
 priv const PICTURE_BYTES: u64 = 20 * 1024 * 1024
 
+/// Whether Discord only goes on after the user has confirmed the account. 40002 is its number for that.
+priv fn wants_proof(body: str) -> bool { problem_number(body) == 40002 }
+
+/// Discord's own number for what went wrong, or 0.
+priv fn problem_number(body: str) -> u64 {
+    let v = std.json.Value.parse(body) catch {
+        std.json.Bad { .. } => return 0
+    }
+    number_at(v, "code") ?? 0
+}
+
+/// Whether we must not send anything more after this answer.
+pub fn is_final(status: u16, body: str) -> bool { status == 401 || body.contains("captcha") || wants_proof(body) }
+
 /// Explains an answer that is not a success.
 pub fn refusal(status: u16, body: str) -> str {
-    if body.contains("captcha") { return "Discord asks for a captcha. Please stop and use the official app." }
+    if body.contains("captcha") { return "Discord asks for a captcha. Open the official app, solve it there, and then start this app again." }
+    if wants_proof(body) { return "Discord wants you to confirm this account, for example by phone. Do that in the official app and then start this app again." }
+    match problem_number(body) {
+        50007 => return "This person doesn't accept messages from you. They may have switched off direct messages from server members."
+        50278 => return "You need to share a server with this person."
+        40003 => return "You are opening conversations too fast for Discord. Please wait a while."
+        _ => {}
+    }
     match status {
         400 => "Discord did not accept this."
         401 => "Discord no longer accepts the login."
@@ -42,10 +75,10 @@ priv fn pause(seconds: f64) needs { std.tasks.Tasks } fails { Stop } {
 
 /// Sends `req` and returns the answer. Waits when Discord asks for it, and never repeats a request
 /// for any other reason.
-pub fn call(token: std.Redacted<str>, move plain: http.ClientRequest) -> std.json.Value
+pub fn call(login: Login, move plain: http.ClientRequest) -> std.json.Value
     needs { http.Client, std.tasks.Tasks } fails { Stop } {
     let req = try {
-        plain.with_header("Authorization", "Bot ${token.expose()}")?.with_header("User-Agent", AGENT)?
+        plain.with_header("Authorization", login.proof())?.with_header("User-Agent", if login.user { USER_AGENT } else { BOT_AGENT })?
     } catch {
         _ => fail Stop { why: "The stored token has characters it can't have." }
     }
@@ -65,7 +98,8 @@ pub fn call(token: std.Redacted<str>, move plain: http.ClientRequest) -> std.jso
             let wait = header_number(r, "X-RateLimit-Reset-After") ?? 1.0
             if wait < PATIENCE { pause(wait)? }
         }
-        if r.status < 200 || r.status > 299 { fail Stop { why: refusal(r.status, body) } }
+        if r.status < 200 || r.status > 299 { fail Stop { why: refusal(r.status, body), halt: is_final(r.status, body), dead: r.status == 401 } }
+        if body.len() == 0 { body = "{}" }
         return std.json.Value.parse(body) catch {
             std.json.Bad { .. } => fail Stop { why: "Discord sent something unreadable." }
         }
@@ -73,10 +107,10 @@ pub fn call(token: std.Redacted<str>, move plain: http.ClientRequest) -> std.jso
     fail Stop { why: refusal(429, "") }
 }
 
-priv fn history(token: std.Redacted<str>, me: u64, channel: u64, before: u64) -> Vec<Message>
+priv fn history(login: Login, me: u64, channel: u64, before: u64) -> Vec<Message>
     needs { http.Client, std.tasks.Tasks, std.sys.Clock } fails { Stop } {
     let older = if before == 0 { "" } else { "&before=$before" }
-    let v = call(token, http.ClientRequest.get("$API/channels/$channel/messages?limit=$PAGE$older"))?
+    let v = call(login, http.ClientRequest.get("$API/channels/$channel/messages?limit=$PAGE$older"))?
     let out: Vec<Message> = []
     // Discord sends the newest first. We show the newest last.
     for i in 0..v.len() {
@@ -91,31 +125,132 @@ pub fn message_body(text: str, tag: str) -> str {
     "{\"content\":${quoted(text)},\"nonce\":${quoted(tag)},\"enforce_nonce\":true}"
 }
 
-priv fn send_message(token: std.Redacted<str>, me: u64, channel: u64, text: str, tag: str) -> Message
+priv fn send_message(login: Login, me: u64, channel: u64, text: str, tag: str) -> Message
     needs { http.Client, std.tasks.Tasks, std.sys.Clock } fails { Stop } {
     let req = http.ClientRequest.post("$API/channels/$channel/messages").with_json_body(message_body(text, tag))
-    read_message(call(token, req)?, me)
+    read_message(call(login, req)?, me)
 }
 
-/// Works through the window's requests one after the other until the app closes.
-pub fn serve(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>)
-    needs { http.Client, std.tasks.Tasks, std.sys.Clock, std.sys.Process } {
+/// Tells Discord what was read, so that the official app doesn't show it as new any more.
+priv fn mark_read(login: Login, channel: u64, message: u64) needs { http.Client, std.tasks.Tasks } fails { Stop } {
+    // Bots have no read marks.
+    if !login.user { return }
+    let _ = call(login, http.ClientRequest.post("$API/channels/$channel/messages/$message/ack").with_json_body("{\"token\":null}"))?
+}
+
+/// Opens a conversation, or finds the one that is open already.
+priv fn meet(login: Login, user: u64) -> Chat needs { http.Client, std.tasks.Tasks } fails { Stop } {
+    let v = call(login, http.ClientRequest.post("$API/users/@me/channels").with_json_body("{\"recipient_id\":\"$user\"}"))?
+    let .Some(chat) = read_chat(v, Map.new()) else { fail Stop { why: "Discord did not open the conversation." } }
+    chat
+}
+
+/// How many servers one search may go through, and how many people it shows per server.
+priv const SEARCH_SERVERS: u64 = 10
+priv const SEARCH_PEOPLE: u64 = 10
+
+/// How many members Discord lists at once.
+priv const MEMBER_PAGE: u64 = 1000
+
+/// Whether `text` is part of one of this member's names: nickname, display name or account name.
+priv fn goes_by(member: std.json.Value, text: str) -> bool {
+    let wanted = std.text.lower(text)
+    if std.text.lower(text_at(member, "nick")).contains(wanted) { return true }
+    let .Some(user) = member.get_view("user") else { return false }
+    std.text.lower(text_at(user, "global_name")).contains(wanted) || std.text.lower(text_at(user, "username")).contains(wanted)
+}
+
+/// Adds the people from a list of members. Everyone shows up once, and bots not at all.
+priv fn add_people(mut out: Vec<Person>, list: std.json.Value, guild: u64, text: str, only_matching: bool) {
+    for k in 0..list.len() {
+        let .Some(member) = list.at_view(k) else { continue }
+        if only_matching && !goes_by(member, text) { continue }
+        let .Some(user) = member.get_view("user") else { continue }
+        let p = Person { user: id_at(user, "id"), guild, channel: 0 }
+        describe(mut p, member)
+        if !p.bot && out.find_index({ x => x.user == p.user }) is .None { out.push(p) }
+    }
+}
+
+/// People found by name. `whole` tells whether all names were compared on every server.
+@derive(Eq, Show) pub struct Search { pub people: Vec<Person>, pub whole: bool }
+
+/// Looks for people by name. With the "Server Members Intent" Discord gives us the members, and we
+/// compare all their names. Without it, Discord only compares the start of the account name and of
+/// the nickname.
+priv fn find_people(login: Login, text: str, servers: Vec<u64>) -> Search needs { http.Client, std.tasks.Tasks } fails { Stop } {
+    let out: Vec<Person> = []
+    let whole = true
+    let wanted = ""
+    std.url.encode_component(mut wanted, text)
+    for i in 0..std.num.min(servers.len(), SEARCH_SERVERS) {
+        let guild = servers[i]
+        // Once Discord refused, it will refuse for the other servers too.
+        if whole {
+            let members = try call(login, http.ClientRequest.get("$API/guilds/$guild/members?limit=$MEMBER_PAGE"))
+            match members {
+                .Ok(list) => {
+                    add_people(mut out, list, guild, text, true)
+                    if list.len() < MEMBER_PAGE { continue }
+                }
+                .Err(stop) => {
+                    if stop.halt { fail stop }
+                    whole = false
+                }
+            }
+        }
+        let list = call(login, http.ClientRequest.get("$API/guilds/$guild/members/search?query=$wanted&limit=$SEARCH_PEOPLE"))?
+        add_people(mut out, list, guild, text, false)
+    }
+    Search { people: out, whole }
+}
+
+/// Works through the window's requests one after the other until the app closes. If Discord wants a
+/// captcha or refuses the login, nothing more is sent, and `doors` hears about it.
+pub fn serve(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>, doors: std.sync.Channel<Entry>)
+    needs { http.Client, std.tasks.Tasks, std.sys.Clock } {
+    let who: Option<Login> = .None
     loop {
         let ask = asks.recv() catch {
             std.sync.ChannelClosed { .. } => return
         }
-        let result: std.Result<News, Stop> = try {
-            let token = load_bot_token()?
+        if ask is .Use(login) {
+            who = .Some(login.clone())
+            continue
+        }
+        if ask is .Forget {
+            who = .None
+            continue
+        }
+        let result: std.Result<Option<News>, Stop> = try {
+            let .Some(login) = who else { fail Stop { why: "Not logged in." } }
             match ask {
-                .History { channel, before } => News.History { channel, before, messages: history(token, 0, channel, before)? }
-                .Send { channel, text, tag } => News.Sent { message: send_message(token, 0, channel, text, tag)?, tag: tag.clone() }
+                .History { channel, before } => .Some(News.History { channel, before, messages: history(login, 0, channel, before)? })
+                .Send { channel, text, tag } => .Some(News.Sent { message: send_message(login, 0, channel, text, tag)?, tag: tag.clone() })
+                .Seen { channel, message } => {
+                    mark_read(login, channel, message)?
+                    .None
+                }
+                .Meet { user } => .Some(News.Met(meet(login, user)?))
+                .Find { text, servers } => .Some(News.Found(find_people(login, text, servers)?))
+                .Check { channel } => .Some(News.Latest { channel, last: id_at(call(login, http.ClientRequest.get("$API/channels/$channel"))?, "last_message_id") })
+                .Use(_) | .Forget => .None
             }
         }
         match result {
-            .Ok(item) => tell(news, item)
-            .Err(stop) => match ask {
-                .History { channel, .. } => tell(news, News.NoHistory { channel, why: stop.why.clone() })
-                .Send { tag, .. } => tell(news, News.NotSent { tag: tag.clone(), why: stop.why.clone() })
+            .Ok(.Some(item)) => tell(news, item)
+            .Ok(.None) => {}
+            .Err(stop) => {
+                if stop.halt {
+                    who = .None
+                    let _ = doors.try_send(if stop.dead { Entry.Dead } else { Entry.Halt(stop.why.clone()) })
+                }
+                match ask {
+                    .History { channel, .. } => tell(news, News.NoHistory { channel, why: stop.why.clone() })
+                    .Send { tag, .. } => tell(news, News.NotSent { tag: tag.clone(), why: stop.why.clone() })
+                    .Meet { .. } | .Find { .. } => tell(news, News.NotMet(stop.why.clone()))
+                    _ => {}
+                }
             }
         }
     }

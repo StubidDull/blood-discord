@@ -4,23 +4,6 @@ namespace blood_discord
 /// How long after a message the next one of the same person still belongs to it, in seconds.
 priv const TOGETHER: i64 = 420
 
-pub fn plain_button(mut v: ui.View<Msg>, l: Look, key: str, text: str, move msg: Msg) {
-    let st = v.style(ui.Style {
-        bg: .Some(l.active), hover_bg: .Some(l.t.border), radius: 6.0, pad: ui.Insets.xy(12.0, 6.0)
-        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(l.t.text)
-    })
-    v.button_styled(key, text, st, move msg)
-}
-
-/// A person's picture, or the initials while there is none.
-pub fn face(s: State, l: Look, mut v: ui.View<Msg>, key: str, name: str, url: str, size: f32) {
-    if s.pictures.lookup(url) is .Some(pic) && pic is .Ready(id) {
-        ui.kit.avatar_image(mut v, key, id, size, .Circle)
-    } else {
-        ui.kit.avatar_initials(mut v, key, initials(name), size, l.t.border, l.t.text, .Circle)
-    }
-}
-
 /// Whether `m` needs its author's name, or just continues what `before` said.
 pub fn starts_anew(before: Option<blood_discord.net.Message>, m: blood_discord.net.Message) -> bool {
     let .Some(b) = before else { return true }
@@ -40,27 +23,72 @@ priv fn picture(s: State, l: Look, mut v: ui.View<Msg>, key: str, p: blood_disco
     }
 }
 
+/// Text of a message, with the distance between lines that is good to read.
+priv fn prose(mut v: ui.View<Msg>, color: ui.Color) -> ui.StyleId {
+    let f = ui.Font.sized(16.0, ui.FACE_REGULAR)
+    f.line_height = 22.0
+    v.style(ui.Style { font: f, color: .Some(color) })
+}
+
+/// The small label behind a bot's name.
+priv fn bot_tag(mut v: ui.View<Msg>, l: Look) {
+    let st = v.style(ui.Style { bg: .Some(l.t.accent), radius: 4.0 })
+    v.row("bot", ui.Box { style: st, w: .Hug, pad: ui.Insets.xy(5.0, 1.0) }) { mut v =>
+        v.text_box("text", "APP", .Hug, .Hug, font(mut v, 11.0, ui.FACE_SEMIBOLD, l.t.text))
+    }
+}
+
 priv fn message(s: State, l: Look, mut v: ui.View<Msg>, m: blood_discord.net.Message, anew: bool) {
-    let top: f32 = if anew { 12.0 } else { 2.0 }
-    v.row("m${m.id}", ui.Box { gap: 12.0, pad: ui.Insets { left: 16.0, top, right: 16.0, bottom: 0.0 } }) { mut v =>
-        if anew && !m.event { face(s, l, mut v, "face", m.name, m.avatar, 40.0) } else { v.spacer("face", fixed(40.0), fixed(1.0)) }
-        v.col("body", ui.Box { gap: 2.0 }) { mut v =>
-            if m.event {
-                v.text_box("text", "${m.name} ${m.text}", .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
-                return
-            }
-            if m.answers.len() > 0 { one_line(mut v, "answers", "Answer to ${m.answers}", 12.0, ui.FACE_REGULAR, l.t.muted) }
-            if anew {
-                v.row("head", ui.Box { gap: 8.0, align: .Baseline }) { mut v =>
-                    v.text_box("name", m.name, .Hug, .Hug, font(mut v, 14.0, ui.FACE_SEMIBOLD, l.t.text))
-                    v.text_box("time", m.clock, .Hug, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
+    v.col("m${m.id}", ui.Box { pad: ui.Insets { top: if anew { 15.0 } else { 0.0 } } }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.panel), inherit_hover: true })
+        v.col("in", ui.Box { style: st, pad: ui.Insets { left: 16.0, top: 2.0, right: 48.0, bottom: 2.0 } }) { mut v =>
+            if m.answers.len() > 0 {
+                v.row("answers", ui.Box { h: fixed(20.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 20.0 } }) { mut v =>
+                    answer_line(mut v, l.t.subtle)
+                    one_line(mut v, "text", m.answers, 14.0, ui.FACE_REGULAR, l.t.muted)
                 }
             }
-            if m.text.len() > 0 { v.text_box("text", m.text, .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.text)) }
-            if m.edited { v.text_box("edited", "edited", .Fill, .Hug, font(mut v, 11.0, ui.FACE_REGULAR, l.t.subtle)) }
-            for i in 0..m.pictures.len() { picture(s, l, mut v, "p$i", m.pictures[i]) }
-            for i in 0..m.files.len() {
-                v.text_box("f$i", "File: ${m.files[i]}", .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+            v.row("line", ui.Box { gap: 16.0 }) { mut v =>
+                if m.event {
+                    v.row("face", ui.Box { w: fixed(40.0), h: fixed(22.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", .Arrow, 16.0, l.good) }
+                } else if anew {
+                    face(s, mut v, "face", m.name, m.avatar, 40.0)
+                } else {
+                    // The time shows up while the mouse is on the message.
+                    let clock = v.style(ui.Style {
+                        font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Right), color: .Some(ui.Color.clear()), hover_color: .Some(l.t.muted), inherit_hover: true
+                    })
+                    v.col("face", ui.Box { w: fixed(40.0), pad: ui.Insets { top: 4.0 } }) { mut v => v.text_box("clock", m.clock, .Fill, .Hug, clock) }
+                }
+                message_body(s, l, mut v, m, anew)
+            }
+        }
+    }
+}
+
+priv fn message_body(s: State, l: Look, mut v: ui.View<Msg>, m: blood_discord.net.Message, anew: bool) {
+    v.col("body", ui.Box { gap: 2.0 }) { mut v =>
+        if m.event {
+            v.text_box("text", "${m.name} ${m.text}  ${m.clock}", .Fill, .Hug, prose(mut v, l.t.muted))
+            return
+        }
+        if anew {
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text_box("name", m.name, .Hug, .Hug, font(mut v, 16.0, ui.FACE_MEDIUM, l.t.text))
+                let who = blood_discord.net.Person { user: m.author, guild: m.guild, channel: 0, name: m.name.clone(), avatar: m.avatar.clone(), bot: m.bot }
+                if m.guild != 0 && s.can_meet(who) { v.on_click(Msg.Show(who)) }
+                if m.bot { bot_tag(mut v, l) }
+                v.text_box("time", m.clock, .Hug, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
+            }
+        }
+        if m.text.len() > 0 { v.text_box("text", m.text, .Fill, .Hug, prose(mut v, l.t.text)) }
+        if m.edited { v.text_box("edited", "(edited)", .Fill, .Hug, font(mut v, 11.0, ui.FACE_REGULAR, l.t.muted)) }
+        for i in 0..m.pictures.len() { picture(s, l, mut v, "p$i", m.pictures[i]) }
+        for i in 0..m.files.len() {
+            let card = v.style(ui.Style { bg: .Some(l.popup), border_w: 1.0, border: .Some(l.button), radius: 8.0 })
+            v.row("f$i", ui.Box { style: card, max_w: 430.0, h: fixed(56.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                icon(mut v, "icon", .File, 28.0, l.t.muted)
+                one_line(mut v, "name", m.files[i], 16.0, ui.FACE_REGULAR, l.t.text)
             }
         }
     }
@@ -68,9 +96,10 @@ priv fn message(s: State, l: Look, mut v: ui.View<Msg>, m: blood_discord.net.Mes
 
 /// A message that Discord has not confirmed yet.
 priv fn draft(l: Look, mut v: ui.View<Msg>, d: Draft) {
-    v.col("x${d.tag}", ui.Box { gap: 4.0, pad: ui.Insets { left: 68.0, top: 6.0, right: 16.0, bottom: 0.0 } }) { mut v =>
-        v.text_box("text", d.text, .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
-        if d.why.len() > 0 {
+    v.col("x${d.tag}", ui.Box { gap: 4.0, pad: ui.Insets { left: 72.0, top: 4.0, right: 48.0, bottom: 2.0 } }) { mut v =>
+        let failed = d.why.len() > 0
+        v.text_box("text", d.text, .Fill, .Hug, prose(mut v, if failed { l.bad } else { l.t.subtle }))
+        if failed {
             v.text_box("why", "Not sent. ${d.why}", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.bad))
             v.row("do", ui.Box { gap: 8.0 }) { mut v =>
                 plain_button(mut v, l, "again", "Try again", Msg.Again(d.tag.clone()))
@@ -81,11 +110,26 @@ priv fn draft(l: Look, mut v: ui.View<Msg>, d: Draft) {
 }
 
 priv fn day_line(l: Look, mut v: ui.View<Msg>, id: u64, day: str) {
-    v.row("day$id", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 0.0 } }) { mut v =>
-        let line = v.style(ui.Style { bg: .Some(l.t.border) })
-        v.rect("a", ui.Box { style: line, h: fixed(1.0) })
-        v.text_box("day", day, .Hug, .Hug, font(mut v, 12.0, ui.FACE_MEDIUM, l.t.muted))
-        v.rect("b", ui.Box { style: line, h: fixed(1.0) })
+    v.row("day$id", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 16.0, top: 20.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        rule(mut v, l, "a")
+        v.text_box("day", day, .Hug, .Hug, font(mut v, 12.0, ui.FACE_SEMIBOLD, l.t.muted))
+        rule(mut v, l, "b")
+    }
+}
+
+/// The start of a channel or conversation, above its first message.
+priv fn welcome(s: State, l: Look, mut v: ui.View<Msg>) {
+    v.col("welcome", ui.Box { gap: 8.0, pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0 } }) { mut v =>
+        if s.dm() is .Some(d) {
+            face(s, mut v, "face", d.name, d.icon, 80.0)
+            v.text_box("head", d.name, .Fill, .Hug, font(mut v, 32.0, ui.FACE_BOLD, l.t.text))
+            v.text_box("text", "This is the beginning of your direct message history with ${d.name}.", .Fill, .Hug, font(mut v, 16.0, ui.FACE_REGULAR, l.t.muted))
+        } else if s.channel() is .Some(c) {
+            let circle = v.style(ui.Style { bg: .Some(l.button), corners: .Circle })
+            v.row("face", ui.Box { style: circle, w: fixed(68.0), h: fixed(68.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", .Hash, 42.0, l.t.text) }
+            v.text_box("head", "Welcome to #${c.name}!", .Fill, .Hug, font(mut v, 32.0, ui.FACE_BOLD, l.t.text))
+            v.text_box("text", "This is the start of the #${c.name} channel.", .Fill, .Hug, font(mut v, 16.0, ui.FACE_REGULAR, l.t.muted))
+        }
     }
 }
 
@@ -97,12 +141,14 @@ priv fn messages(s: State, l: Look, log: Log, mut v: ui.View<Msg>) {
         } else if log.problem.len() > 0 {
             notice(mut v, l, "Could not load the messages", log.problem)
         } else {
-            notice(mut v, l, "No messages yet", "Be the first to write something.")
+            v.col("empty", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: 24.0 } }) { mut v => welcome(s, l, mut v) }
         }
         return
     }
-    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 16.0 } })
-    v.scroll("log${log.channel}", ui.Box { style: pad, h: .Fill }) { mut v =>
+    v.scroll("log${log.channel}", ui.Box { h: .Fill, pad: ui.Insets { top: 8.0, bottom: 20.0 } }) { mut v =>
+        // Few messages stand at the bottom, next to the text field.
+        v.spacer("push", .Fill, .Fill)
+        if !log.more && !log.loading { welcome(s, l, mut v) }
         if log.problem.len() > 0 {
             v.text_box("problem", log.problem, .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(l.bad) }))
         }
@@ -126,44 +172,38 @@ priv fn messages(s: State, l: Look, log: Log, mut v: ui.View<Msg>) {
 
 /// The field at the bottom.
 priv fn write(s: State, l: Look, place: str, mut v: ui.View<Msg>) {
-    v.col("write", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 16.0 } }) { mut v =>
+    v.col("write", ui.Box { gap: 4.0, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        let frame = ui.Style { bg: .Some(l.input), border_w: 1.0, border: .Some(l.t.border), radius: 8.0, pad: ui.Insets.xy(16.0, 0.0), font: ui.Font.sized(16.0, ui.FACE_REGULAR) }
         if !s.can_write() {
-            v.text_box("no", "This account can't write here.", .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+            v.row("no", ui.Box { style: v.style(frame), h: fixed(58.0), align: .Center }) { mut v =>
+                one_line(mut v, "text", "You do not have permission to send messages in this channel.", 16.0, ui.FACE_REGULAR, l.t.subtle)
+            }
             return
         }
         if s.too_long() > 0 {
             v.text_box("long", "${s.too_long()} characters too long. Discord allows $LONGEST.", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.bad))
         }
-        let st = v.style(ui.Style {
-            bg: .Some(l.active), radius: 8.0, pad: ui.Insets.xy(14.0, 0.0), font: ui.Font.sized(14.0, ui.FACE_REGULAR)
-        })
-        v.text_field("field", "Message $place", s.field, ui.FieldSpec { h: fixed(44.0), style: st }) { move change => Msg.Type(change) }
+        v.text_field("field", "Message $place", s.field, ui.FieldSpec { h: fixed(58.0), style: v.style(frame) }) { move change => Msg.Type(change) }
         v.on_key(.Enter, ui.Mods {}, Msg.Send)
     }
 }
 
 /// The large area on the right.
 pub fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
-    if s.sound {
-        sound_settings(s, l, mut v)
-        return
-    }
-    let bg = v.style(ui.Style { bg: .Some(l.main) })
+    let bg = v.style(ui.Style { bg: .Some(l.t.surface) })
     v.col("main", ui.Box { style: bg, h: .Fill }) { mut v =>
+        rule(mut v, l, "edge")
         let dm = s.dm()
         let channel = s.channel()
         let name = if dm is .Some(d) { d.name.clone() } else if channel is .Some(c) { c.name.clone() } else { "" }
         if name.len() > 0 {
             bar(mut v, l, "top") { mut v =>
-                if channel is .Some(c) { channel_sign(mut v, c.kind, l.t.muted) }
-                one_line(mut v, "name", name, 15.0, ui.FACE_SEMIBOLD, l.t.text)
+                if channel is .Some(c) { channel_sign(mut v, c.kind, 24.0, l.t.muted) }
+                if dm is .Some(d) { face(s, mut v, "face", d.name, d.icon, 24.0) }
+                one_line(mut v, "name", name, 16.0, ui.FACE_SEMIBOLD, l.t.text)
             }
         }
         match s.status {
-            .Stopped { why } => {
-                notice(mut v, l, "Could not log in", why)
-                return
-            }
             // Messages we already have stay readable while the connection is gone.
             .Waiting { why, seconds } => if s.logs.len() == 0 {
                 notice(mut v, l, "No connection to Discord", "$why Trying again in $seconds seconds.")
@@ -175,6 +215,10 @@ pub fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
             }
             .Connecting | .Online => {}
         }
+        if name.len() == 0 && s.bot && s.status == .Online && s.servers.len() == 0 {
+            no_servers(l, mut v)
+            return
+        }
         if name.len() == 0 {
             notice(mut v, l, if s.place == Place.Dms { "No conversation open" } else { "No channel open" }, "Pick one on the left.")
             return
@@ -184,8 +228,7 @@ pub fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
                 voice_room(s, l, c, mut v)
                 return
             }
-            let why = if dm is .Some(_) { "This conversation is only an example." }
-                else if channel is .Some(c) && c.kind == .Forum { "Forums are not built yet." }
+            let why = if channel is .Some(c) && c.kind == .Forum { "Forums are not built yet." }
                 else { "Stage channels are not built yet." }
             notice(mut v, l, name, why)
             return

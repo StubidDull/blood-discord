@@ -15,7 +15,9 @@ pub enum Incoming {
 
 /// Why we had to stop, in words. Never holds message contents, because those can be secret.
 /// `retry` is false when trying again can't help, for example with a wrong token.
-@derive(Show) pub struct Stop { pub why: str, pub retry: bool = true }
+/// `halt` is true when this account should send nothing more until the user did something.
+/// `dead` is true when the token itself is worth nothing any more.
+@derive(Show) pub struct Stop { pub why: str, pub retry: bool = true, pub halt: bool = false, pub dead: bool = false }
 
 priv fn closed(c: http.WsClosed) -> Incoming {
     match c {

@@ -1,14 +1,5 @@
-/// Everything about voice: who is in a channel, the running call, and the sound settings.
+/// Everything about voice: who is in a channel, the question before joining, and the running call.
 namespace blood_discord
-
-/// A narrow button. `on` colors it, for things that are switched on.
-pub fn small_button(mut v: ui.View<Msg>, l: Look, key: str, text: str, on: bool, move msg: Msg) {
-    let st = v.style(ui.Style {
-        bg: .Some(if on { l.t.accent } else { l.active }), hover_bg: .Some(if on { l.t.accent } else { l.t.border })
-        radius: 6.0, pad: ui.Insets.xy(8.0, 5.0), font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(l.t.text)
-    })
-    v.button_styled(key, text, st, move msg)
-}
 
 /// A person's picture, with a green ring while they speak.
 priv fn ringed_face(s: State, l: Look, mut v: ui.View<Msg>, p: blood_discord.net.Person, size: f32) {
@@ -16,129 +7,186 @@ priv fn ringed_face(s: State, l: Look, mut v: ui.View<Msg>, p: blood_discord.net
     let ring = v.style(ui.Style { bg: .Some(if speaks { l.good } else { ui.Color.clear() }), corners: .Circle })
     let whole = fixed(size + 4.0)
     v.row("ring", ui.Box { style: ring, w: whole, h: whole, align: .Center, justify: .Center }) { mut v =>
-        face(s, l, mut v, "face", p.name, p.avatar, size)
+        face(s, mut v, "face", p.name, p.avatar, size)
     }
 }
 
-/// What else there is to say about someone in a call, or "".
-pub fn person_note(p: blood_discord.net.Person) -> str { if p.deaf { "hears nothing" } else if p.muted { "muted" } else { "" } }
-
 priv fn shown_name(p: blood_discord.net.Person) -> str { if p.name.len() > 0 { p.name.clone() } else { "Unknown" } }
+
+/// Signs for people who are muted or hear nothing.
+priv fn sound_signs(mut v: ui.View<Msg>, p: blood_discord.net.Person, size: f32, color: ui.Color) {
+    if p.muted || p.deaf { icon(mut v, "muted", .Mic, size, color, true) }
+    if p.deaf { icon(mut v, "deaf", .Headphones, size, color, true) }
+}
 
 /// The people below a voice channel in the channel list.
 pub fn voice_people(s: State, l: Look, channel: u64, mut v: ui.View<Msg>) {
     for p in s.people_in(channel) {
-        v.row("p${p.user}", ui.Box { h: fixed(28.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 30.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
-            ringed_face(s, l, mut v, p, 20.0)
-            one_line(mut v, "name", shown_name(p), 13.0, ui.FACE_REGULAR, l.t.muted)
-            let note = person_note(p)
-            if note.len() > 0 { v.text_box("note", note, .Hug, .Hug, font(mut v, 11.0, ui.FACE_REGULAR, l.t.subtle)) }
+        v.row("p${p.user}", ui.Box { h: fixed(32.0), pad: ui.Insets { left: 36.0 } }) { mut v =>
+            if s.can_meet(p) { v.on_click(Msg.Show(p.clone())) }
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(l.hover), inherit_hover: true, radius: 8.0 })
+            v.row("in", ui.Box { style: st, h: .Fill, gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                ringed_face(s, l, mut v, p, 24.0)
+                let speaks = s.talking.contains(p.user) && s.calls(channel)
+                lit_line(mut v, l, "name", shown_name(p), 14.0, ui.FACE_MEDIUM, if speaks { l.t.text } else { l.t.muted })
+                sound_signs(mut v, p, 16.0, l.t.muted)
+            }
         }
     }
 }
 
-priv fn mute_buttons(s: State, l: Look, mut v: ui.View<Msg>) {
-    small_button(mut v, l, "mute", if s.muted { "Unmute" } else { "Mute" }, s.muted, Msg.Mute)
-    small_button(mut v, l, "deafen", if s.deaf { "Undeafen" } else { "Deafen" }, s.deaf, Msg.Deafen)
-}
-
-/// The running call, at the bottom of the second column.
+/// The running call, above our own name.
 pub fn call_panel(s: State, l: Look, mut v: ui.View<Msg>) {
     if s.call.state == .Idle { return }
-    let bg = v.style(ui.Style { bg: .Some(l.t.bg) })
-    v.col("call", ui.Box { style: bg, gap: 6.0, pad: ui.Insets { left: 12.0, top: 10.0, right: 12.0, bottom: 6.0 } }) { mut v =>
-        let name = s.channel_name(s.call.channel)
-        match s.call.state {
-            .On => one_line(mut v, "state", "In the call", 13.0, ui.FACE_SEMIBOLD, l.good)
-            .Joining => one_line(mut v, "state", "Joining ...", 13.0, ui.FACE_SEMIBOLD, l.t.text)
-            .Again(_) => one_line(mut v, "state", "Interrupted, trying again ...", 13.0, ui.FACE_SEMIBOLD, l.bad)
-            .Failed(_) => one_line(mut v, "state", "The call is over", 13.0, ui.FACE_SEMIBOLD, l.bad)
-            .Idle => {}
+    v.col("call", ui.Box { gap: 4.0, pad: ui.Insets { left: 12.0, top: 8.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        let (text, color) = match s.call.state {
+            .On => ("Voice Connected", l.good)
+            .Joining | .Idle => ("Connecting ...", l.t.text)
+            .Again(_) => ("Interrupted, trying again ...", l.bad)
+            .Failed(_) => ("The call is over", l.bad)
         }
-        one_line(mut v, "where", name, 12.0, ui.FACE_REGULAR, l.t.muted)
+        v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("text", ui.Box {}) { mut v =>
+                v.row("state", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    icon(mut v, "signal", .Signal, 16.0, color)
+                    one_line(mut v, "text", text, 14.0, ui.FACE_SEMIBOLD, color)
+                }
+                let server = if s.servers.find({ x => x.id == s.call.guild }) is .Some(x) { " / ${x.name}" } else { "" }
+                one_line(mut v, "where", "${s.channel_name(s.call.channel)}$server", 12.0, ui.FACE_REGULAR, l.t.muted)
+            }
+            if s.in_call() { icon_button(mut v, l, "leave", "Leave the call", .HangUp, false, Msg.HangUp) }
+            else { icon_button(mut v, l, "ok", "Close", .Cross, false, Msg.HangUp) }
+        }
         if s.call.state is .Again(why) { v.text_box("why", why, .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted)) }
-        if s.call.state is .Failed(why) {
-            v.text_box("why", why, .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
-            v.row("do", ui.Box { gap: 6.0 }) { mut v => small_button(mut v, l, "ok", "OK", false, Msg.HangUp) }
-            return
+        if s.call.state is .Failed(why) { v.text_box("why", why, .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted)) }
+    }
+    rule(mut v, l, "rule")
+}
+
+/// How many tiles stand side by side.
+pub fn tile_columns(people: u64) -> u64 { if people < 2 { 1 } else if people < 5 { 2 } else if people < 10 { 3 } else { 4 } }
+
+/// One person in the main area of a voice channel.
+priv fn tile(s: State, l: Look, p: blood_discord.net.Person, widest: f32, mut v: ui.View<Msg>) {
+    let speaks = s.talking.contains(p.user) && s.calls(p.channel)
+    let st = v.style(ui.Style {
+        bg: .Some(name_color(shown_name(p)).with_alpha(0.35)), radius: 12.0
+        border_w: 2.0, border: .Some(if speaks { l.good } else { ui.Color.clear() })
+    })
+    v.stack("p${p.user}", ui.Box { style: st, h: .Fill, max_w: widest }) { mut v =>
+        if s.can_meet(p) { v.on_click(Msg.Show(p.clone())) }
+        v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => face(s, mut v, "face", p.name, p.avatar, 80.0) }
+        v.row("corner", ui.Box { h: .Fill, align: .End, pad: ui.Insets.all(8.0) }) { mut v =>
+            let label = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.6)), radius: 8.0 })
+            v.row("label", ui.Box { style: label, w: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0) }) { mut v =>
+                sound_signs(mut v, p, 16.0, l.t.text)
+                v.text_box("name", if p.user == s.me { "${shown_name(p)} (you)" } else { shown_name(p) }, .Hug, .Hug, font(mut v, 14.0, ui.FACE_MEDIUM, l.t.text))
+            }
         }
-        v.row("do", ui.Box { gap: 6.0 }) { mut v =>
-            mute_buttons(s, l, mut v)
-            small_button(mut v, l, "leave", "Leave", false, Msg.HangUp)
-        }
+    }
+}
+
+/// A round button in the bar below the tiles.
+priv fn round_button(mut v: ui.View<Msg>, key: str, label: str, what: Icon, off: bool, color: ui.Color, ink: ui.Color, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(color), hover_opacity: .Some(0.85), radius: 24.0 })
+    v.row(key, ui.Box { style: st, w: fixed(56.0), h: fixed(48.0), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        icon(mut v, "icon", what, 24.0, ink, off)
     }
 }
 
 /// The main area for a voice channel.
 pub fn voice_room(s: State, l: Look, c: blood_discord.net.Channel, mut v: ui.View<Msg>) {
     let people = s.people_in(c.id)
-    let pad = v.style(ui.Style { pad: ui.Insets.all(16.0) })
-    if people.len() == 0 {
-        notice(mut v, l, "Nobody is here yet", if s.calls(c.id) { "One moment ..." } else { "Join, and others can hear you." })
-    } else {
-        v.scroll("room${c.id}", ui.Box { style: pad, h: .Fill, gap: 4.0 }) { mut v =>
-            for p in people {
-                v.row("p${p.user}", ui.Box { h: fixed(52.0), gap: 12.0, align: .Center }) { mut v =>
-                    ringed_face(s, l, mut v, p, 40.0)
-                    v.col("text", ui.Box {}) { mut v =>
-                        one_line(mut v, "name", if p.user == s.me { "${shown_name(p)} (you)" } else { shown_name(p) }, 15.0, ui.FACE_MEDIUM, l.t.text)
-                        let note = person_note(p)
-                        if note.len() > 0 { one_line(mut v, "note", note, 12.0, ui.FACE_REGULAR, l.t.muted) }
+    let bg = v.style(ui.Style { bg: .Some(l.t.bg) })
+    v.col("room${c.id}", ui.Box { style: bg, h: .Fill }) { mut v =>
+        if people.len() == 0 {
+            notice(mut v, l, c.name, if s.calls(c.id) { "One moment ..." } else { "No one is currently in voice" })
+        } else {
+            let columns = tile_columns(people.len())
+            let rows = (people.len() + columns - 1) / columns
+            v.scroll("tiles", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+                v.spacer("above", .Fill, .Fill)
+                for r in 0..rows {
+                    let high: f32 = if people.len() == 1 { 360.0 } else if rows < 3 { 236.0 } else { 170.0 }
+                    v.row("r$r", ui.Box { h: fixed(high), gap: 8.0, justify: .Center }) { mut v =>
+                        for i in r * columns..std.num.min((r + 1) * columns, people.len()) { tile(s, l, people[i], high * 16.0 / 9.0, mut v) }
                     }
                 }
+                v.spacer("below", .Fill, .Fill)
+            }
+        }
+        v.row("do", ui.Box { gap: 12.0, align: .Center, justify: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+            if s.calls(c.id) {
+                let white = ui.Color.from_rgb(0xffffff, 1.0)
+                round_button(mut v, "mute", if s.muted { "Unmute" } else { "Mute" }, .Mic, s.muted, l.active, if s.muted { l.bad } else { l.t.text }, Msg.Mute)
+                round_button(mut v, "deafen", if s.deaf { "Undeafen" } else { "Deafen" }, .Headphones, s.deaf, l.active, if s.deaf { l.bad } else { l.t.text }, Msg.Deafen)
+                round_button(mut v, "leave", "Leave the call", .HangUp, false, l.danger, white, Msg.HangUp)
+            } else if c.can_join {
+                color_button(mut v, "join", "Join Voice", l.good, .Hug, Msg.Pick(c.id))
+            } else {
+                v.text_box("no", "This account isn't allowed to join here.", .Hug, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
             }
         }
     }
-    v.row("join", ui.Box { style: pad, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-        if s.calls(c.id) {
-            plain_button(mut v, l, "leave", "Leave the call", Msg.HangUp)
-        } else if c.can_join {
-            plain_button(mut v, l, "join", "Join the call", Msg.Pick(c.id))
-        } else {
-            v.text_box("no", "This account isn't allowed to join here.", .Hug, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+}
+
+/// Who is in a channel, in one sentence.
+pub fn who_is_there(people: Vec<blood_discord.net.Person>) -> str {
+    let n = people.len()
+    if n == 0 { return "Nobody is in there yet." }
+    let first = shown_name(people[0])
+    if n == 1 { return "$first is in there." }
+    if n == 2 { return "$first and ${shown_name(people[1])} are in there." }
+    "$first, ${shown_name(people[1])} and ${n - 2} more are in there."
+}
+
+/// What others will hear right after joining.
+pub fn sound_note(s: State) -> str {
+    if s.deaf { "You are deafened, so you won't hear anyone." }
+    else if s.muted { "Your microphone is muted." }
+    else { "Your microphone is on. The others will hear you at once." }
+}
+
+/// Where the button is that joins, to put the focus there.
+pub fn join_id() -> ui.Id { ui.key("root").child("ask").child("center").child("panel").child("do").child("yes") }
+
+/// The question before joining a voice channel.
+pub fn join_question(s: State, l: Look, c: blood_discord.net.Channel, mut v: ui.View<Msg>) {
+    dialog(mut v, l, "ask", 440.0, 24.0, Msg.DontJoin, Msg.DontJoin) { mut v =>
+        v.text_box("head", "Join ${c.name}?", .Fill, .Hug, font(mut v, 20.0, ui.FACE_BOLD, l.t.text))
+        v.spacer("gap1", .Fill, fixed(6.0))
+        v.text_box("text", "Do you really want to join this voice channel?", .Fill, .Hug, font(mut v, 16.0, ui.FACE_REGULAR, l.t.muted))
+        v.spacer("gap2", .Fill, fixed(16.0))
+        let box = v.style(ui.Style { bg: .Some(l.t.surface), radius: 8.0 })
+        v.col("facts", ui.Box { style: box, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+            let people = s.people_in(c.id)
+            if people.len() > 0 {
+                v.row("faces", ui.Box { gap: 4.0 }) { mut v =>
+                    for i in 0..std.num.min(people.len(), 8) { face(s, mut v, "f$i", people[i].name, people[i].avatar, 32.0) }
+                }
+            }
+            v.row("who", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                icon(mut v, "icon", .Speaker, 18.0, l.t.muted)
+                v.text_box("text", who_is_there(people), .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.text))
+            }
+            v.row("sound", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let off = s.muted || s.deaf
+                icon(mut v, "icon", if s.deaf { Icon.Headphones } else { Icon.Mic }, 18.0, if off { l.bad } else { l.t.muted }, off)
+                v.text_box("text", sound_note(s), .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.text))
+            }
+            if s.in_call() {
+                v.row("other", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    icon(mut v, "icon", .HangUp, 18.0, l.bad)
+                    v.text_box("text", "You will leave ${s.channel_name(s.call.channel)}.", .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.text))
+                }
+            }
         }
-    }
-}
-
-/// One line of a device list.
-priv fn device(mut v: ui.View<Msg>, l: Look, key: str, label: str, picked: bool, move msg: Msg) {
-    let st = v.style(ui.Style { bg: .Some(if picked { l.active } else { ui.Color.clear() }), hover_bg: .Some(l.active), radius: 6.0 })
-    v.row(key, ui.Box { style: st, h: fixed(36.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-        v.on_click(move msg)
-        let dot = v.style(ui.Style { bg: .Some(if picked { l.t.accent } else { l.t.border }), corners: .Circle })
-        v.rect("dot", ui.Box { style: dot, w: fixed(10.0), h: fixed(10.0) })
-        one_line(mut v, "name", label, 14.0, ui.FACE_REGULAR, if picked { l.t.text } else { l.t.muted })
-    }
-}
-
-/// A list of devices. `mic` tells which kind.
-priv fn device_list(mut v: ui.View<Msg>, l: Look, heading: str, list: Vec<blood_discord.net.Device>, chosen: str, mic: bool) {
-    let kind = if mic { "mic" } else { "speaker" }
-    v.text_box("$kind-head", heading, .Fill, .Hug, font(mut v, 14.0, ui.FACE_SEMIBOLD, l.t.text))
-    device(mut v, l, "$kind-default", "Same as the system", chosen.len() == 0, if mic { Msg.Mic("") } else { Msg.Speaker("") })
-    for i in 0..list.len() {
-        let d = list[i]
-        device(mut v, l, "$kind$i", d.label, d.name == chosen, if mic { Msg.Mic(d.name.clone()) } else { Msg.Speaker(d.name.clone()) })
-    }
-    if chosen.len() > 0 && list.find_index({ d => d.name == chosen }) is .None {
-        device(mut v, l, "$kind-gone", "The chosen one is not connected. Using the system's.", true, if mic { Msg.Mic(chosen.clone()) } else { Msg.Speaker(chosen.clone()) })
-    }
-    v.spacer("$kind-gap", .Fill, fixed(16.0))
-}
-
-/// The main area with the sound settings.
-pub fn sound_settings(s: State, l: Look, mut v: ui.View<Msg>) {
-    let bg = v.style(ui.Style { bg: .Some(l.main) })
-    v.col("main", ui.Box { style: bg, h: .Fill }) { mut v =>
-        bar(mut v, l, "top") { mut v =>
-            one_line(mut v, "name", "Sound", 15.0, ui.FACE_SEMIBOLD, l.t.text)
-            small_button(mut v, l, "close", "Close", false, Msg.Sound)
-        }
-        let pad = v.style(ui.Style { pad: ui.Insets.all(16.0) })
-        v.scroll("sound", ui.Box { style: pad, h: .Fill, gap: 4.0 }) { mut v =>
-            device_list(mut v, l, "Microphone", s.mics, s.settings.mic, true)
-            device_list(mut v, l, "Speakers or headphones", s.speakers, s.settings.speaker, false)
-            v.text_box("note", "Changes work at once, also during a call.", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
+        v.spacer("gap3", .Fill, fixed(24.0))
+        v.row("do", ui.Box { gap: 8.0 }) { mut v =>
+            color_button(mut v, "no", "Cancel", l.button, .Fill, Msg.DontJoin)
+            color_button(mut v, "yes", "Join Voice", l.t.accent, .Fill, Msg.Join)
         }
     }
 }
