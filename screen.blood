@@ -2,7 +2,7 @@
 namespace blood_discord
 
 /// The colors: the neutral dark theme, in layers that get lighter towards the conversation.
-priv struct Look { t: ui.Theme, main: ui.Color, hover: ui.Color, active: ui.Color }
+pub struct Look { pub t: ui.Theme, pub main: ui.Color, pub hover: ui.Color, pub active: ui.Color, pub bad: ui.Color }
 
 priv fn look() -> Look {
     Look {
@@ -10,20 +10,21 @@ priv fn look() -> Look {
         main: ui.Color.from_rgb(0x1f1f23, 1.0)
         hover: ui.Color.from_rgb(0x232327, 1.0)
         active: ui.Color.from_rgb(0x2e2e33, 1.0)
+        bad: ui.Color.from_rgb(0xf87171, 1.0)
     }
 }
 
-priv fn font(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+pub fn font(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
     v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
 }
 
 /// One line of text. If it is too long it ends in "...", because the fixed height leaves no room
 /// for a second line.
-priv fn one_line(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+pub fn one_line(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
     v.text_box(key, text, .Fill, fixed(size * 1.45), font(mut v, size, face, color))
 }
 
-priv fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
+pub fn fixed(pt: f32) -> ui.Sizing { ui.Sizing.Fixed { pt } }
 
 /// The first letters of the first two words, for servers and people without a picture.
 pub fn initials(name: str) -> str {
@@ -38,42 +39,58 @@ pub fn initials(name: str) -> str {
 }
 
 /// One round button in the left bar.
-priv fn rail_button(mut v: ui.View<Msg>, l: Look, key: str, text: str, place: Place, open: bool) {
+priv fn rail_button(s: State, mut v: ui.View<Msg>, l: Look, key: str, text: str, icon: str, place: Place, unread: bool) {
+    let open = s.place == place
     v.row(key, ui.Box { h: fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
-        let mark = v.style(ui.Style { bg: .Some(if open { l.t.accent } else { ui.Color.clear() }), radius: 2.0 })
-        v.rect("mark", ui.Box { style: mark, w: fixed(4.0), h: fixed(28.0) })
+        let mark = v.style(ui.Style { bg: .Some(if open { l.t.accent } else if unread { l.t.text } else { ui.Color.clear() }), radius: 2.0 })
+        v.rect("mark", ui.Box { style: mark, w: fixed(4.0), h: fixed(if open { 28.0 } else { 8.0 }) })
         let face = v.style(ui.Style {
             bg: .Some(if open { l.active } else { l.t.surface })
             hover_bg: .Some(l.active)
             radius: 14.0
+            clip_children: true
         })
         v.row("face", ui.Box { style: face, w: fixed(44.0), h: fixed(44.0), align: .Center }) { mut v =>
             v.on_click(Msg.Open(place))
+            if s.pictures.lookup(icon) is .Some(pic) && pic is .Ready(id) {
+                v.image("icon", ui.Size { w: 44.0, h: 44.0 }, id)
+                return
+            }
             let st = v.style(ui.Style { font: ui.Font.aligned(15.0, ui.FACE_SEMIBOLD, .Center), color: .Some(if open { l.t.text } else { l.t.muted }) })
             v.text_box("text", text, .Fill, .Hug, st)
         }
     }
 }
 
+/// Whether the server has messages we have not seen.
+priv fn has_news(s: State, x: blood_discord.net.Server) -> bool {
+    for c in x.categories {
+        for y in c.channels {
+            if s.unread.contains(y.id) { return true }
+        }
+    }
+    false
+}
+
 /// The bar on the far left: direct messages on top, then the servers.
 priv fn rail(s: State, l: Look, mut v: ui.View<Msg>) {
     let bg = v.style(ui.Style { bg: .Some(l.t.bg), pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } })
     v.col("rail", ui.Box { style: bg, w: fixed(68.0), h: .Fill, gap: 8.0 }) { mut v =>
-        rail_button(mut v, l, "dms", "DM", Place.Dms, s.place == Place.Dms)
+        rail_button(s, mut v, l, "dms", "DM", "", Place.Dms, (s.dms.find_index({ d => s.unread.contains(d.id) }) is .Some(_)))
         v.row("line", ui.Box { h: fixed(1.0), pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
             let line = v.style(ui.Style { bg: .Some(l.t.border) })
             v.rect("rule", ui.Box { style: line, h: fixed(1.0) })
         }
         v.scroll("servers", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
             for x in s.servers {
-                rail_button(mut v, l, "s${x.id}", initials(x.name), Place.Server(x.id), s.place == Place.Server(x.id))
+                rail_button(s, mut v, l, "s${x.id}", initials(x.name), x.icon, Place.Server(x.id), has_news(s, x))
             }
         }
     }
 }
 
 /// The small sign before a channel name: # for text, bars for voice, lines for forums.
-priv fn channel_sign(mut v: ui.View<Msg>, kind: blood_discord.net.ChannelKind, color: ui.Color) {
+pub fn channel_sign(mut v: ui.View<Msg>, kind: blood_discord.net.ChannelKind, color: ui.Color) {
     let bar = v.style(ui.Style { bg: .Some(color), radius: 1.0 })
     match kind {
         .Text | .Announcement => {
@@ -98,7 +115,7 @@ priv fn channel_sign(mut v: ui.View<Msg>, kind: blood_discord.net.ChannelKind, c
 }
 
 /// A clickable line in the second column.
-priv fn entry(mut v: ui.View<Msg>, l: Look, key: str, picked: bool, height: f32, id: u64, body: |mut ui.View<Msg>, ui.Color| -> ()) {
+priv fn entry(mut v: ui.View<Msg>, l: Look, key: str, picked: bool, unread: bool, height: f32, id: u64, body: |mut ui.View<Msg>, ui.Color| -> ()) {
     let st = v.style(ui.Style {
         bg: .Some(if picked { l.active } else { ui.Color.clear() })
         hover_bg: .Some(if picked { l.active } else { l.hover })
@@ -107,7 +124,11 @@ priv fn entry(mut v: ui.View<Msg>, l: Look, key: str, picked: bool, height: f32,
     })
     v.row(key, ui.Box { style: st, h: fixed(height), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.on_click(Msg.Pick(id))
-        body(mut v, if picked { l.t.text } else { l.t.muted })
+        body(mut v, if picked || unread { l.t.text } else { l.t.muted })
+        if unread {
+            let dot = v.style(ui.Style { bg: .Some(l.t.accent), corners: .Circle })
+            v.rect("new", ui.Box { style: dot, w: fixed(8.0), h: fixed(8.0) })
+        }
     }
 }
 
@@ -134,9 +155,9 @@ priv fn channel_list(s: State, l: Look, server: blood_discord.net.Server, mut v:
             }
         }
         for x in c.channels {
-            // A closed category still shows the channel you are in.
-            if folded && x.id != s.picked { continue }
-            entry(mut v, l, "c${x.id}", x.id == s.picked, 32.0, x.id) { mut v, color =>
+            // A closed category still shows the channel you are in, and those with news.
+            if folded && x.id != s.picked && !s.unread.contains(x.id) { continue }
+            entry(mut v, l, "c${x.id}", x.id == s.picked, s.unread.contains(x.id), 32.0, x.id) { mut v, color =>
                 channel_sign(mut v, x.kind, color)
                 one_line(mut v, "name", x.name, 14.0, ui.FACE_MEDIUM, color)
             }
@@ -145,10 +166,12 @@ priv fn channel_list(s: State, l: Look, server: blood_discord.net.Server, mut v:
 }
 
 priv fn dm_list(s: State, l: Look, mut v: ui.View<Msg>) {
-    v.text_box("note", "Example data. Discord gives bots no list of direct messages.", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
-    v.spacer("gap", .Fill, fixed(8.0))
+    if s.dms.find_index({ d => d.example }) is .Some(_) {
+        v.text_box("note", "Example data. Discord gives bots no list of direct messages.", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
+        v.spacer("gap", .Fill, fixed(8.0))
+    }
     for d in s.dms {
-        entry(mut v, l, "d${d.id}", d.id == s.picked, 44.0, d.id) { mut v, color =>
+        entry(mut v, l, "d${d.id}", d.id == s.picked, s.unread.contains(d.id), 44.0, d.id) { mut v, color =>
             ui.kit.avatar_initials(mut v, "face", initials(d.name), 32.0, l.t.border, l.t.text, .Circle)
             v.col("text", ui.Box { gap: 0.0 }) { mut v =>
                 one_line(mut v, "name", d.name, 14.0, ui.FACE_MEDIUM, color)
@@ -206,7 +229,7 @@ priv fn sidebar(s: State, l: Look, mut v: ui.View<Msg>) {
 }
 
 /// The line at the top of a column, with a thin rule below it.
-priv fn bar(mut v: ui.View<Msg>, l: Look, key: str, body: |mut ui.View<Msg>| -> ()) {
+pub fn bar(mut v: ui.View<Msg>, l: Look, key: str, body: |mut ui.View<Msg>| -> ()) {
     v.col(key, ui.Box {}) { mut v =>
         v.row("line", ui.Box { h: fixed(47.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v => body(mut v) }
         v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(l.t.border) }), h: fixed(1.0) })
@@ -214,49 +237,12 @@ priv fn bar(mut v: ui.View<Msg>, l: Look, key: str, body: |mut ui.View<Msg>| -> 
 }
 
 /// A message in the middle of the main area.
-priv fn notice(mut v: ui.View<Msg>, l: Look, head: str, text: str) {
+pub fn notice(mut v: ui.View<Msg>, l: Look, head: str, text: str) {
     v.col("notice", ui.Box { h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
         let big = v.style(ui.Style { font: ui.Font.aligned(18.0, ui.FACE_SEMIBOLD, .Center), color: .Some(l.t.text) })
         let small = v.style(ui.Style { font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center), color: .Some(l.t.muted) })
         v.text_box("head", head, .Fill, .Hug, big)
         v.text_box("text", text, .Fill, .Hug, small)
-    }
-}
-
-/// The large area on the right.
-priv fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
-    let bg = v.style(ui.Style { bg: .Some(l.main) })
-    v.col("main", ui.Box { style: bg, h: .Fill }) { mut v =>
-        match s.status {
-            .Waiting { why, seconds } => {
-                notice(mut v, l, "No connection to Discord", "$why Trying again in $seconds seconds.")
-                return
-            }
-            .Stopped { why } => {
-                notice(mut v, l, "Could not log in", why)
-                return
-            }
-            .Connecting | .Online => {}
-        }
-        if s.place == Place.Dms {
-            let .Some(d) = s.dms.find { x => x.id == s.picked } else {
-                notice(mut v, l, "No conversation open", "Pick one on the left.")
-                return
-            }
-            bar(mut v, l, "top") { mut v => one_line(mut v, "name", d.name, 15.0, ui.FACE_SEMIBOLD, l.t.text) }
-            notice(mut v, l, d.name, "This conversation is only an example.")
-            return
-        }
-        let .Some(c) = s.channel() else {
-            notice(mut v, l, "No channel open", "Pick one on the left.")
-            return
-        }
-        bar(mut v, l, "top") { mut v =>
-            channel_sign(mut v, c.kind, l.t.muted)
-            one_line(mut v, "name", c.name, 15.0, ui.FACE_SEMIBOLD, l.t.text)
-        }
-        let voice = c.kind == .Voice || c.kind == .Stage
-        notice(mut v, l, c.name, if voice { "Joining voice channels is not built yet." } else { "Reading messages is not built yet." })
     }
 }
 

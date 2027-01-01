@@ -1,0 +1,37 @@
+namespace blood_discord.net
+
+fn busy(wait: str) -> http.ClientStubConfig {
+    let h = http.ClientHeaders.new()
+    h.append("Retry-After", wait) ?? ()
+    http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 429, headers: h, body: std.bytes.of_str("{}") }) }
+}
+
+fn get() -> std.Result<std.json.Value, Stop> needs { http.Client, std.tasks.Tasks } {
+    try call(std.Redacted.new("secret"), http.ClientRequest.get("https://discord.com/x"))
+}
+
+test "we wait when told to slow down, and give up after three tries" {
+    provide { std.tasks.PoolTasks, http.Client.Stub(busy("0.01")) } {
+        assert get().is_err()
+        assert http.ClientStubCtrl.request_count() == 3
+    }
+}
+
+test "a very long wait is an error at once" {
+    provide { std.tasks.PoolTasks, http.Client.Stub(busy("3600")) } {
+        assert get().is_err()
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "errors are not repeated and never show the token" {
+    let config = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 403, body: std.bytes.of_str("{}") }) }
+    provide { std.tasks.PoolTasks, http.Client.Stub(config) } {
+        match get() {
+            .Ok(_) => assert false
+            .Err(stop) => assert stop.why.contains("isn't allowed") && !stop.why.contains("secret")
+        }
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].headers.get("Authorization") == .Some("Bot secret")
+    }
+}

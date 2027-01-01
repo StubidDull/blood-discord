@@ -48,6 +48,8 @@ test "clicking opens servers, channels, categories and conversations" {
     assert s.place == Place.Dms && s.picked == 0
     click(mut w, mut s, root.child("side").child("list").child("d3"))
     assert s.picked == 3
+    // Only text channels were asked for, and each only once.
+    assert s.asks.len() == 1
 }
 
 test "losing the connection keeps the channels" {
@@ -79,4 +81,160 @@ test "servers and people without a picture get initials" {
     assert initials("Test Server Three") == "TS"
     assert initials("zoë  ✨ x") == "Z✨"
     assert initials("") == ""
+}
+
+/// A message from person 5 in channel 1 of server 20.
+fn said(id: u64, text: str) -> blood_discord.net.Message {
+    blood_discord.net.Message {
+        id, channel: 1, guild: 20, author: 5, name: "Mara", avatar: "", text: text.clone(), at: id.to_i64(), day: "1 January 2027", clock: "12:00"
+        edited: false, answers: "", pictures: [], files: [], calls_me: false, event: false, nonce: ""
+    }
+}
+
+/// A window with channel 1 of server 20 open, and messages 10 and 11 in it. We are person 7.
+fn chatting() -> State {
+    let s = State { dms: example_dms(), seed: "s" }
+    hear(mut s, .Me { id: 7, name: "tester" })
+    hear(mut s, .Servers([example_server(20)]))
+    hear(mut s, .History { channel: 1, before: 0, messages: [said(10, "a"), said(11, "b")] })
+    s.asks.clear()
+    s
+}
+
+fn texts(s: State) -> str {
+    let out = ""
+    if s.log() is .Some(l) { for m in l.messages { out.push(m.text) } }
+    out
+}
+
+fn press(mut w: ui.Scene<Msg>, mut s: State, input: ui.Input) {
+    w.input_with(mut s, input, draw) { mut s, move msg, move cmds =>
+        on(mut s, msg, mut cmds)
+        cmds
+    }
+}
+
+test "typing and pressing Enter sends the message" {
+    let s = chatting()
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw)
+    press(mut w, mut s, .Focus { id: field_id() })
+    press(mut w, mut s, .Commit { text: "hi ü" })
+    assert s.field.value == "hi ü"
+    press(mut w, mut s, .Key { key: .Enter })
+    assert s.field.value == "" && s.sending.len() == 1 && s.asks.len() == 1
+    if s.asks[0] is .Send { channel, text, tag } { assert channel == 1 && text == "hi ü" && tag == "s-1" } else { assert false }
+    // An empty message is not sent.
+    press(mut w, mut s, .Key { key: .Enter })
+    assert s.asks.len() == 1
+    // Discord reports it back twice: as an answer and as news. It shows up once.
+    let mine = said(12, "hi ü")
+    mine.author = 7
+    mine.nonce = "s-1"
+    hear(mut s, .Message(mine.clone()))
+    hear(mut s, .Sent { message: mine, tag: "s-1" })
+    assert s.sending.len() == 0 && texts(s) == "abhi ü" && s.notices.len() == 0
+}
+
+test "a message that fails stays, and can be tried again" {
+    let s = chatting()
+    s.field.set("hello")
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.Send, mut cmds)
+    hear(mut s, .NotSent { tag: "s-1", why: "No network." })
+    assert s.sending.len() == 1 && s.sending[0].why == "No network."
+    on(mut s, Msg.Again("s-1"), mut cmds)
+    assert s.sending[0].why == "" && s.asks.len() == 2
+    on(mut s, Msg.Drop("s-1"), mut cmds)
+    assert s.sending.len() == 0
+}
+
+test "too long messages and closed channels are not sent" {
+    let s = chatting()
+    let cmds = ui.Cmds.new<Msg>()
+    let long = ""
+    for _ in 0..2001u64 { long.push("ü") }
+    s.field.set(long)
+    assert s.too_long() == 1
+    on(mut s, Msg.Send, mut cmds)
+    assert s.asks.len() == 0
+    let quiet = example_server(20)
+    quiet.categories[0].channels[0].can_send = false
+    hear(mut s, .Servers([quiet]))
+    s.field.set("hello")
+    on(mut s, Msg.Send, mut cmds)
+    assert s.asks.len() == 0
+}
+
+test "each channel keeps what was typed in it" {
+    let s = chatting()
+    let cmds = ui.Cmds.new<Msg>()
+    s.field.set("for channel 1")
+    on(mut s, Msg.Open(Place.Dms), mut cmds)
+    assert s.field.value == ""
+    on(mut s, Msg.Open(Place.Server(20)), mut cmds)
+    assert s.picked == 1 && s.field.value == "for channel 1"
+}
+
+test "messages are edited, deleted and kept in order" {
+    let s = chatting()
+    hear(mut s, .Message(said(13, "d")))
+    hear(mut s, .Message(said(12, "c")))
+    assert texts(s) == "abcd"
+    hear(mut s, .Changed(said(12, "C")))
+    hear(mut s, .Changed(said(99, "never seen")))
+    hear(mut s, .Gone { channel: 1, id: 10 })
+    assert texts(s) == "bCd"
+}
+
+test "older messages go on top, and a gap after a long break is not hidden" {
+    let s = chatting()
+    let page: Vec<blood_discord.net.Message> = []
+    for i in 0..blood_discord.net.PAGE { page.push(said(100 + i, ".")) }
+    hear(mut s, .History { channel: 1, before: 0, messages: page })
+    if s.log() is .Some(l) { assert l.messages.len() == 50 && l.messages[0].id == 100 && l.more } else { assert false }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, Msg.Older, mut cmds)
+    on(mut s, Msg.Older, mut cmds)
+    assert s.asks.len() == 1
+    hear(mut s, .History { channel: 1, before: 100, messages: [said(10, "a"), said(11, "b")] })
+    if s.log() is .Some(l) { assert l.messages.len() == 52 && l.messages[0].id == 10 && !l.more } else { assert false }
+}
+
+test "we are told about messages only when it makes sense" {
+    let s = chatting()
+    // We are looking at this channel.
+    hear(mut s, .Message(said(12, "c")))
+    assert s.notices.len() == 0 && s.unread.len() == 0
+    // The window is in the background, but this server wants notifications only for mentions.
+    s.focused = false
+    hear(mut s, .Message(said(13, "d")))
+    assert s.notices.len() == 0
+    let call = said(14, "hey")
+    call.calls_me = true
+    hear(mut s, .Message(call))
+    assert s.notices == [Notice { title: "Mara in #general", text: "hey" }]
+    // Somebody writes to us directly. That replaces the made-up conversations.
+    let direct = said(15, "psst")
+    direct.guild = 0
+    direct.channel = 77
+    hear(mut s, .Message(direct))
+    assert s.notices.len() == 2 && s.unread == [77]
+    assert s.dms == [Dm { id: 77, name: "Mara", people: 1 }]
+}
+
+test "notifications are bundled and show text as written" {
+    assert plain("<b>a & b</b>") == "&lt;b&gt;a &amp; b&lt;/b&gt;"
+    assert together([]) is .None
+    let two = together([Notice { title: "a", text: "1" }, Notice { title: "b", text: "2" }])
+    assert two == .Some(Notice { title: "b", text: "2\n(and 1 more)" })
+}
+
+test "messages of one person belong together until something changes" {
+    let a = said(10, "a")
+    assert starts_anew(.None, a) && !starts_anew(.Some(a.clone()), said(11, "b"))
+    assert starts_anew(.Some(a.clone()), said(1000, "much later"))
+    let other = said(11, "b")
+    other.author = 6
+    assert starts_anew(.Some(a), other)
 }

@@ -3,114 +3,94 @@ namespace blood_discord
 /// The text in the window's title bar.
 pub fn title() -> str { "Blood Discord" }
 
-/// Which list is open on the left.
-@derive(Copy, Eq, Show) pub enum Place { Dms, Server(u64) }
-
-/// Things that can happen in the window.
-pub enum Msg {
-    Open(Place)
-    /// Pick a channel or conversation.
-    Pick(u64)
-    /// Open or close a category.
-    Fold(u64)
-    News(blood_discord.net.News)
-}
-
-/// Everything the window remembers while it runs.
-pub struct State {
-    pub status: blood_discord.net.Status = blood_discord.net.Status.Connecting
-    pub name: str = ""
-    pub servers: Vec<blood_discord.net.Server> = []
-    pub dms: Vec<Dm> = []
-    pub place: Place = Place.Dms
-    /// The open channel or conversation. 0 means none.
-    pub picked: u64 = 0
-    /// Closed categories.
-    pub folded: Vec<u64> = []
-    /// Whether the user has chosen a place already. Until then we open the first server for them.
-    pub chosen: bool = false
-}
-
-/// The open server, if one is open.
-pub fn State.server(s: State) -> Option<blood_discord.net.Server> {
-    match s.place {
-        .Dms => .None
-        .Server(id) => s.servers.find { x => x.id == id }
-    }
-}
-
-/// The open channel, if one is open.
-pub fn State.channel(s: State) -> Option<blood_discord.net.Channel> {
-    let .Some(server) = s.server() else { return .None }
-    for c in server.categories {
-        if c.channels.find({ x => x.id == s.picked }) is .Some(found) { return .Some(found) }
-    }
-    .None
-}
-
-/// Opens `place` with its first text channel.
-priv fn State.open(mut s: State, place: Place) {
-    s.place = place
-    s.picked = 0
-    let .Some(server) = s.server() else { return }
-    for c in server.categories {
-        for x in c.channels {
-            if s.picked == 0 && (x.kind == .Text || x.kind == .Announcement) { s.picked = x.id }
-        }
-    }
-}
-
-/// Takes in news from the connection.
-pub fn State.learn(mut s: State, move news: blood_discord.net.News) {
-    match news {
-        .Status(x) => s.status = x
-        .Name(x) => s.name = x
-        .Servers(list) => {
-            s.servers = list
-            let gone = s.place != Place.Dms && s.server() is .None
-            if gone || (!s.chosen && s.place == Place.Dms) {
-                s.open(if s.servers.len() > 0 { Place.Server(s.servers[0].id) } else { Place.Dms })
-            } else if s.place != Place.Dms && s.channel() is .None {
-                // The open channel was deleted or hidden.
-                let place = s.place
-                s.open(place)
-            }
-        }
-    }
-}
-
-/// Reacts to something that happened.
-pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
-    match msg {
-        .Open(place) => {
-            s.chosen = true
-            if s.place != place { s.open(place) }
-        }
-        .Pick(id) => s.picked = id
-        .Fold(id) => {
-            if s.folded.contains(id) { s.folded.retain({ x => x != id }) } else { s.folded.push(id) }
-        }
-        .News(x) => s.learn(x)
-    }
+extern service Fonts {
+    fn use_own() = "bd_use_own_fonts"
 }
 
 /// How often the window looks for news from the connection.
 priv const LOOK_MS: u64 = 50
+/// With more pictures than this, we clean up when the user goes to another channel.
+priv const MANY_PICTURES: u64 = 300
+
+/// Where the open channel was scrolled to after the last look.
+@derive(Copy) pub struct Scroll { channel: u64 = 0, first: u64 = 0, most: f32 = 0.0, at_end: bool = true }
+
+/// Keeps the newest message in view if the user was at the end, and keeps the place when older
+/// messages appear above.
+pub fn follow_end(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut last: Scroll) {
+    let .Some(log) = s.log() else { return }
+    let first = if log.messages.len() > 0 { log.messages[0].id } else { 0 }
+    let id = log_id(log.channel)
+    let moved = false
+    let leased = r.take_slot(0)
+    if move leased is .Some(slot) {
+        if slot.session.scene.scroll_range_of(id) is .Some(range) {
+            let y = slot.session.scene.scroll_of(id)
+            let same = last.channel == log.channel
+            let target = y
+            if s.to_end || !same { target = range.most }
+            else if range.most != last.most {
+                if first != last.first && !last.at_end { target = y + range.most - last.most }
+                else if last.at_end { target = range.most }
+            }
+            if target != y {
+                let now = slot.session.scene.now_ns
+                moved = slot.session.scene.set_host_scroll(id, target, .Settled, now)
+            }
+            last = Scroll { channel: log.channel, first, most: range.most, at_end: target >= range.most - 8.0 }
+            s.to_end = false
+        }
+        r.restore_slot(0, move slot)
+    }
+    if moved { r.wake_now() }
+}
+
+/// Gives a loaded picture to the window.
+priv fn keep_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, url: str, w: u64, h: u64, rgba: Vec<u8>) needs { ui.WindowHost } {
+    let id = ui.ImageId.none()
+    let old = s.pictures.lookup(url)
+    let _ = r.with_window(ui.app.MAIN) { mut sh =>
+        if old is .Some(pic) && pic is .Ready(before) { sh.release_image(before) }
+        id = sh.upload_image(rgba, w, h)
+    }
+    s.pictures.insert(url.clone(), if id.is_none() { Pic.Failed } else { Pic.Ready(id) })
+    r.invalidate(ui.app.MAIN)
+}
+
+/// Forgets all pictures. Those still needed are loaded again.
+priv fn tidy_pictures(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) needs { ui.WindowHost } {
+    let old = std.mem.replace(mut s.pictures, Map.new<str, Pic>())
+    let _ = r.with_window(ui.app.MAIN) { mut sh =>
+        old.for_each { _url, pic => if pic is .Ready(id) { sh.release_image(id) } }
+    }
+    r.invalidate(ui.app.MAIN)
+}
 
 /// Shows the window until it closes.
-priv fn show(news: std.sync.Channel<blood_discord.net.News>) -> u8 needs { ui.WindowHost } {
-    let s = State { dms: example_dms() }
+priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Channel<blood_discord.net.Ask>, pictures: std.sync.Channel<str>, notices: std.sync.Channel<Notice>, seed: str) -> u8 needs { ui.WindowHost } {
+    let s = State { dms: example_dms(), seed: seed.clone() }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_idle_wait_ms(LOOK_MS)
     let size = ui.app.WindowSpec {
         kind: .Standard { initial_size: ui.Size { w: 1100.0, h: 720.0 }, min: .Some(ui.Size { w: 640.0, h: 400.0 }) }
     }
+    let scroll = Scroll {}
     while r.next(mut s, { _s, mut sh => sh.window_with(ui.app.MAIN, title(), size) }, { _id, s, mut v => draw(s, mut v) }, on) {
         if r.has_open_error(ui.app.MAIN) { return 2 }
+        if r.window(ui.app.MAIN) is .Some(info) { s.focused = info.focused }
         while news.try_recv() is .Ok(item) {
+            if item is .Picture { url, w, h, rgba } {
+                keep_picture(mut r, mut s, url, w, h, rgba)
+                continue
+            }
             let _ = r.send(mut s, ui.app.MAIN, Msg.News(item), on)
         }
+        for ask in std.mem.take(mut s.asks) { let _ = asks.try_send(ask.clone()) }
+        for n in std.mem.take(mut s.notices) { let _ = notices.try_send(n.clone()) }
+        if s.picked != scroll.channel && s.pictures.len() > MANY_PICTURES { tidy_pictures(mut r, mut s) }
+        for url in s.missing() { let _ = pictures.try_send(url.clone()) }
+        follow_end(mut r, mut s, mut scroll)
     }
     0
 }
@@ -118,18 +98,33 @@ priv fn show(news: std.sync.Channel<blood_discord.net.News>) -> u8 needs { ui.Wi
 /// Opens the window and waits until it closes.
 /// Exit code 0: closed normally. Exit code 2: the window could not open.
 pub fn main() -> u8 {
+    provide { Fonts } { Fonts.use_own() }
     provide {
         ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, http.DnsLookup,
-        tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live
+        tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live, http.Client.Live
     } {
         let news = std.sync.Channel.new<blood_discord.net.News>(0)
+        let asks = std.sync.Channel.new<blood_discord.net.Ask>(0)
+        let pictures = std.sync.Channel.new<str>(0)
+        let notices = std.sync.Channel.new<Notice>(0)
+        let seed = "${std.time.wall_ns() / 1_000_000_000}"
         let code: u8 = 0
         scope {
             let link = fork { blood_discord.net.follow(news) }
-            code = show(news)
+            let api = fork { blood_discord.net.serve(asks, news) }
+            let loader = fork { blood_discord.net.serve_pictures(pictures, news) }
+            let bell = fork { notify(notices) }
+            code = show(news, asks, pictures, notices, seed)
+            // Cancelling one task ends the whole group.
             std.tasks.Task.cancel(move link)
+            std.tasks.Task.cancel(move api)
+            std.tasks.Task.cancel(move loader)
+            std.tasks.Task.cancel(move bell)
         }
         std.sync.Channel.release(move news)
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move pictures)
+        std.sync.Channel.release(move notices)
         code
     }
 }

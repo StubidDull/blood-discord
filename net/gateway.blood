@@ -5,7 +5,13 @@ namespace blood_discord.net
 
 pub const GATEWAY_URL: str = "wss://gateway.discord.gg/?v=10&encoding=json"
 /// "Guilds" and "voice states". Neither needs special approval from Discord.
-priv const INTENTS: u64 = 129
+pub const ONLY_VOICE: u64 = 129
+/// The same plus messages on servers, direct messages, and their text. The last one has to be
+/// switched on for the bot in Discord's developer portal.
+pub const WITH_MESSAGES: u64 = 129 + 512 + 4096 + 32768
+
+/// Something that happened to a message, as Discord describes it.
+pub struct Event { pub name: str, pub data: std.json.Value }
 
 /// A person in a voice channel.
 @derive(Copy, Eq, Show) pub struct Seat { pub user: u64, pub guild: u64, pub channel: u64 }
@@ -15,6 +21,10 @@ pub struct VoiceTicket { pub endpoint: str, pub token: std.Redacted<str> }
 
 pub struct Gateway {
     priv token: std.Redacted<str>
+    /// What we want to hear about.
+    pub intents: u64 = ONLY_VOICE
+    /// News about messages. Whoever reads it empties it.
+    pub mail: Vec<Event> = []
     pub me: u64 = 0
     pub bot_name: str = ""
     pub directory: Directory = Directory {}
@@ -67,7 +77,7 @@ pub fn Gateway.leave(mut g: Gateway, guild: u64) {
 
 priv fn Gateway.identify(mut g: Gateway) {
     let token = quoted(g.token.expose().to_owned())
-    g.outbox.push(Outgoing.Text("{\"op\":2,\"d\":{\"token\":$token,\"intents\":$INTENTS,\"properties\":{\"os\":\"linux\",\"browser\":\"blood_discord\",\"device\":\"blood_discord\"}}}"))
+    g.outbox.push(Outgoing.Text("{\"op\":2,\"d\":{\"token\":$token,\"intents\":${g.intents},\"properties\":{\"os\":\"linux\",\"browser\":\"blood_discord\",\"device\":\"blood_discord\"}}}"))
 }
 
 priv fn is_bot(state: std.json.Value) -> bool {
@@ -114,6 +124,9 @@ priv fn Gateway.on_event(mut g: Gateway, name: str, d: std.json.Value) {
                 g.ticket = .Some(VoiceTicket { endpoint, token: std.Redacted.new(text_at(d, "token")) })
             }
         }
+        "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => {
+            g.mail.push(Event { name: name.clone(), data: d.clone() })
+        }
         _ => {}
     }
 }
@@ -149,7 +162,8 @@ pub fn Gateway.on_text(mut g: Gateway, message: str, now: u64) {
 pub fn closed_by_discord(code: u16, reason: str) -> Stop {
     let why = match code {
         4004 => "Discord did not accept the bot token. Store it again (see README)."
-        4013 | 4014 => "Discord did not accept the requested bot permissions."
+        4014 => "The bot may not read messages yet. Switch on \"Message Content Intent\" for it in Discord's developer portal (see README)."
+        4013 => "Discord did not accept the requested bot permissions."
         0 => "The connection was lost."
         _ => "Discord closed the connection (code $code $reason)."
     }

@@ -1,0 +1,56 @@
+namespace blood_discord.net
+
+/// `json` uses ' instead of ", to keep the tests readable.
+fn read(json: str) -> Message needs { std.sys.Clock } fails { std.json.Bad } {
+    let v = std.json.Value.parse(json.replace("'", "\""))?
+    read_message(v, 10)
+}
+
+test "codes in messages become names" {
+    let people: Vec<Named> = [Named { id: 5, name: "Mara" }]
+    let channels: Vec<Named> = [Named { id: 7, name: "general" }]
+    assert readable("hi <@5> and <@!5>, see <#7>", people, channels) == "hi @Mara and @Mara, see #general"
+    assert readable("<:cat:123> <a:dance:456> <@&9>", people, channels) == ":cat: :dance: @role"
+    // Unknown codes and ordinary signs stay.
+    assert readable("<@6> <#8> 1 < 2 > 0 <3 <", people, channels) == "<@6> <#8> 1 < 2 > 0 <3 <"
+    assert readable("ü<ü>✨<", [], []) == "ü<ü>✨<"
+    assert readable("", [], []) == ""
+}
+
+test "a message with everything is read" {
+    provide { std.sys.Host } {
+        let m = read("{'id':'1','channel_id':'2','guild_id':'3','type':19,'content':'hey <@10>','timestamp':'2027-01-01T12:00:00.000000+00:00','edited_timestamp':'2027-01-01T12:01:00+00:00','nonce':'t-1','author':{'id':'5','username':'mara99','global_name':'Mara','avatar':'abc'},'mentions':[{'id':'10','username':'bot'}],'referenced_message':{'content':'first','author':{'id':'6','username':'jo','global_name':null}},'attachments':[{'filename':'a.png','content_type':'image/png','width':1600,'height':600,'proxy_url':'https://media.discordapp.net/a.png?ex=1&'},{'filename':'b.zip','content_type':'application/zip','proxy_url':'x'}]}")?
+        assert m.id == 1 && m.channel == 2 && m.guild == 3 && m.author == 5
+        assert m.name == "Mara" && m.text == "hey @bot" && m.calls_me && m.edited && !m.event
+        assert m.answers == "jo: first" && m.nonce == "t-1" && m.files == ["b.zip"]
+        assert m.avatar == "https://cdn.discordapp.com/avatars/5/abc.png?size=64"
+        assert m.pictures == [Picture { url: "https://media.discordapp.net/a.png?ex=1&format=webp&width=800&height=300", w: 400.0, h: 150.0 }]
+        assert m.at == 1798804800
+    }
+}
+
+test "events and messages without text still say something" {
+    provide { std.sys.Host } {
+        let joined = read("{'id':'1','type':7,'content':'','author':{'id':'5','username':'mara'}}")?
+        assert joined.event && joined.text == "joined the server."
+        let card = read("{'id':'1','type':0,'content':'','embeds':[{'title':'News','description':'Hello'}]}")?
+        assert card.text == "News\nHello"
+        assert read("{'id':'1','type':0,'content':''}")?.text.len() > 0
+    }
+}
+
+test "pictures fit into the chat and come only from Discord" {
+    assert fit(100, 50) == (100.0, 50.0) && fit(400, 1200) == (100.0, 300.0)
+    assert from_discord("https://cdn.discordapp.com/icons/1/a.png")
+    assert !from_discord("https://cdn.discordapp.com.evil.example/a.png") && !from_discord("http://cdn.discordapp.com/a.png")
+}
+
+test "what we send is safe JSON" {
+    let v = std.json.Value.parse(message_body("say \"hi\"\n\\o/ ✨", "t-1"))?
+    assert text_at(v, "content") == "say \"hi\"\n\\o/ ✨" && text_at(v, "nonce") == "t-1"
+}
+
+test "a captcha stops us" {
+    assert refusal(400, "{\"captcha_key\":[\"captcha-required\"]}").contains("captcha")
+    assert !refusal(403, "{}").contains("captcha")
+}

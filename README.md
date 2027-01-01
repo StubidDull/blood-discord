@@ -8,6 +8,10 @@ Unofficial: use it only with a spare account.
   https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1
   (`wgpu-linux-x86_64-release.zip`, SHA-256
   `95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a`)
+- **Emoji font:** Noto Color Emoji (SIL Open Font License 1.1), in `vendor/noto-emoji`, from
+  https://github.com/googlefonts/noto-emoji (`2D/fonts/NotoColorEmoji.ttf`, SHA-256
+  `15671215ab769fdc7162a045d56fd7d7e477c51b04e6b3c761d914d8fdd6cc44`). Blood can't draw the one
+  that comes with Fedora. Only this app uses it.
 - **Fedora packages:** clang, lld, wayland-devel, libxcb-devel, libxkbcommon-devel,
   freetype-devel, harfbuzz-devel, fontconfig-devel
 
@@ -17,8 +21,16 @@ Unofficial: use it only with a spare account.
     ./blood_discord
 
 It logs in with the bot token from KWallet (see "Voice test", steps 1 to 3) and shows the
-servers and channels that bot can see. The direct messages are made-up examples, because
-Discord gives bots no list of them. No user account is used yet.
+servers, channels and messages that bot can see. Write at the bottom, Enter sends. The direct
+messages are made-up examples until somebody writes to the bot, because Discord gives bots no
+list of them. No user account is used yet.
+
+To read messages, the bot needs a switch: on https://discord.com/developers/applications open
+the application, then **Bot**, switch on **Message Content Intent** and save. In the server it
+needs the rights **Send Messages** and **Read Message History**.
+
+Notifications come for direct messages and mentions, and for all messages on servers that are set
+to "All Messages", unless you are looking at that channel. They use Fedora's `notify-send`.
 
 If the connection drops, it tries again after 5 seconds, then 10, 20 and so on up to 5 minutes.
 With a wrong token it stops and says so.
@@ -29,16 +41,18 @@ where the graphics library is.
 
 Known gaps:
 
-- Emoji are blank and some scripts (for example Japanese and Arabic) show as boxes. Blood's
-  text drawing on Linux can't paint Fedora's emoji font and uses only one spare font.
-- Server pictures are not loaded yet; the initials stand in for them.
+- Some scripts (for example Japanese and Arabic) show as boxes. Blood's text drawing on Linux
+  uses only one spare font.
+- The text field has one line. Bold, links and so on show as typed, and text can't be selected.
+- No sending of files, no reactions, forums or threads. Moving pictures stand still.
+- The mute settings of an account are not read.
 
 ## Voice test (stage 2)
 
 Uses an official bot, never a user account.
 
 1. On https://discord.com/developers/applications choose **New Application**, then on
-   the **Bot** page **Reset Token** and copy it. No "Privileged Gateway Intents" are needed.
+   the **Bot** page **Reset Token** and copy it. The voice test needs no "Privileged Gateway Intents".
 2. On the **OAuth2** page, in the URL generator, tick **bot**, then **View Channels**,
    **Connect** and **Speak**. Open the link at the bottom and add the bot to your server.
 3. Store the token in KWallet (it asks for it and shows nothing while you paste):
@@ -75,5 +89,5 @@ https://github.com/discord/libdave/releases/tag/v1.3.0/cpp
 1. Empty window (works)
 2. Voice test with an official bot (works)
 3. Servers, channels, DMs (works with the bot; login with a user account is still missing)
-4. Messages, images, notifications
+4. Messages, images, notifications (works with the bot)
 5. Voice in the app
