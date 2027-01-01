@@ -1,0 +1,196 @@
+/// The large area on the right: the messages and the field to write one.
+namespace blood_discord
+
+/// How long after a message the next one of the same person still belongs to it, in seconds.
+priv const TOGETHER: i64 = 420
+
+pub fn plain_button(mut v: ui.View<Msg>, l: Look, key: str, text: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(l.active), hover_bg: .Some(l.t.border), radius: 6.0, pad: ui.Insets.xy(12.0, 6.0)
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(l.t.text)
+    })
+    v.button_styled(key, text, st, move msg)
+}
+
+/// A person's picture, or the initials while there is none.
+pub fn face(s: State, l: Look, mut v: ui.View<Msg>, key: str, name: str, url: str, size: f32) {
+    if s.pictures.lookup(url) is .Some(pic) && pic is .Ready(id) {
+        ui.kit.avatar_image(mut v, key, id, size, .Circle)
+    } else {
+        ui.kit.avatar_initials(mut v, key, initials(name), size, l.t.border, l.t.text, .Circle)
+    }
+}
+
+/// Whether `m` needs its author's name, or just continues what `before` said.
+pub fn starts_anew(before: Option<blood_discord.net.Message>, m: blood_discord.net.Message) -> bool {
+    let .Some(b) = before else { return true }
+    b.author != m.author || b.day != m.day || b.event || m.event || m.answers.len() > 0 || m.at - b.at > TOGETHER
+}
+
+priv fn picture(s: State, l: Look, mut v: ui.View<Msg>, key: str, p: blood_discord.net.Picture) {
+    let frame = v.style(ui.Style { bg: .Some(l.active), radius: 8.0, clip_children: true })
+    v.stack(key, ui.Box { style: frame, w: fixed(p.w), h: fixed(p.h) }) { mut v =>
+        match s.pictures.lookup(p.url) {
+            .Some(.Ready(id)) => v.image("image", ui.Size { w: p.w, h: p.h }, id)
+            .Some(.Failed) => v.row("none", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text_box("text", "Could not load this picture", .Hug, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn message(s: State, l: Look, mut v: ui.View<Msg>, m: blood_discord.net.Message, anew: bool) {
+    let top: f32 = if anew { 12.0 } else { 2.0 }
+    v.row("m${m.id}", ui.Box { gap: 12.0, pad: ui.Insets { left: 16.0, top, right: 16.0, bottom: 0.0 } }) { mut v =>
+        if anew && !m.event { face(s, l, mut v, "face", m.name, m.avatar, 40.0) } else { v.spacer("face", fixed(40.0), fixed(1.0)) }
+        v.col("body", ui.Box { gap: 2.0 }) { mut v =>
+            if m.event {
+                v.text_box("text", "${m.name} ${m.text}", .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
+                return
+            }
+            if m.answers.len() > 0 { one_line(mut v, "answers", "Answer to ${m.answers}", 12.0, ui.FACE_REGULAR, l.t.muted) }
+            if anew {
+                v.row("head", ui.Box { gap: 8.0, align: .Baseline }) { mut v =>
+                    v.text_box("name", m.name, .Hug, .Hug, font(mut v, 14.0, ui.FACE_SEMIBOLD, l.t.text))
+                    v.text_box("time", m.clock, .Hug, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
+                }
+            }
+            if m.text.len() > 0 { v.text_box("text", m.text, .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.text)) }
+            if m.edited { v.text_box("edited", "edited", .Fill, .Hug, font(mut v, 11.0, ui.FACE_REGULAR, l.t.subtle)) }
+            for i in 0..m.pictures.len() { picture(s, l, mut v, "p$i", m.pictures[i]) }
+            for i in 0..m.files.len() {
+                v.text_box("f$i", "File: ${m.files[i]}", .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+            }
+        }
+    }
+}
+
+/// A message that Discord has not confirmed yet.
+priv fn draft(l: Look, mut v: ui.View<Msg>, d: Draft) {
+    v.col("x${d.tag}", ui.Box { gap: 4.0, pad: ui.Insets { left: 68.0, top: 6.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        v.text_box("text", d.text, .Fill, .Hug, font(mut v, 14.0, ui.FACE_REGULAR, l.t.muted))
+        if d.why.len() > 0 {
+            v.text_box("why", "Not sent. ${d.why}", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.bad))
+            v.row("do", ui.Box { gap: 8.0 }) { mut v =>
+                plain_button(mut v, l, "again", "Try again", Msg.Again(d.tag.clone()))
+                plain_button(mut v, l, "drop", "Delete", Msg.Drop(d.tag.clone()))
+            }
+        }
+    }
+}
+
+priv fn day_line(l: Look, mut v: ui.View<Msg>, id: u64, day: str) {
+    v.row("day$id", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets { left: 16.0, top: 16.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        let line = v.style(ui.Style { bg: .Some(l.t.border) })
+        v.rect("a", ui.Box { style: line, h: fixed(1.0) })
+        v.text_box("day", day, .Hug, .Hug, font(mut v, 12.0, ui.FACE_MEDIUM, l.t.muted))
+        v.rect("b", ui.Box { style: line, h: fixed(1.0) })
+    }
+}
+
+priv fn messages(s: State, l: Look, log: Log, mut v: ui.View<Msg>) {
+    let sending = s.sending.find_index({ d => d.channel == log.channel }) is .Some(_)
+    if log.messages.len() == 0 && !sending {
+        if log.loading {
+            notice(mut v, l, "Loading messages", "One moment ...")
+        } else if log.problem.len() > 0 {
+            notice(mut v, l, "Could not load the messages", log.problem)
+        } else {
+            notice(mut v, l, "No messages yet", "Be the first to write something.")
+        }
+        return
+    }
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 16.0 } })
+    v.scroll("log${log.channel}", ui.Box { style: pad, h: .Fill }) { mut v =>
+        if log.problem.len() > 0 {
+            v.text_box("problem", log.problem, .Fill, .Hug, v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center), color: .Some(l.bad) }))
+        }
+        if log.more {
+            v.row("older", ui.Box { justify: .Center, pad: ui.Insets.all(8.0) }) { mut v =>
+                plain_button(mut v, l, "load", if log.loading { "Loading ..." } else { "Show older messages" }, Msg.Older)
+            }
+        }
+        for i in 0..log.messages.len() {
+            let before: Option<blood_discord.net.Message> = if i == 0 { .None } else { log.messages.get_cloned(i - 1) }
+            let m = log.messages[i]
+            let new_day = if before is .Some(b) { b.day != m.day } else { true }
+            if new_day { day_line(l, mut v, m.id, m.day) }
+            message(s, l, mut v, m, starts_anew(before, m))
+        }
+        for d in s.sending {
+            if d.channel == log.channel { draft(l, mut v, d) }
+        }
+    }
+}
+
+/// The field at the bottom.
+priv fn write(s: State, l: Look, place: str, mut v: ui.View<Msg>) {
+    v.col("write", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 16.0 } }) { mut v =>
+        if !s.can_write() {
+            v.text_box("no", "This account can't write here.", .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+            return
+        }
+        if s.too_long() > 0 {
+            v.text_box("long", "${s.too_long()} characters too long. Discord allows $LONGEST.", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.bad))
+        }
+        let st = v.style(ui.Style {
+            bg: .Some(l.active), radius: 8.0, pad: ui.Insets.xy(14.0, 0.0), font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+        })
+        v.text_field("field", "Message $place", s.field, ui.FieldSpec { h: fixed(44.0), style: st }) { move change => Msg.Type(change) }
+        v.on_key(.Enter, ui.Mods {}, Msg.Send)
+    }
+}
+
+/// The large area on the right.
+pub fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
+    if s.sound {
+        sound_settings(s, l, mut v)
+        return
+    }
+    let bg = v.style(ui.Style { bg: .Some(l.main) })
+    v.col("main", ui.Box { style: bg, h: .Fill }) { mut v =>
+        let dm = s.dm()
+        let channel = s.channel()
+        let name = if dm is .Some(d) { d.name.clone() } else if channel is .Some(c) { c.name.clone() } else { "" }
+        if name.len() > 0 {
+            bar(mut v, l, "top") { mut v =>
+                if channel is .Some(c) { channel_sign(mut v, c.kind, l.t.muted) }
+                one_line(mut v, "name", name, 15.0, ui.FACE_SEMIBOLD, l.t.text)
+            }
+        }
+        match s.status {
+            .Stopped { why } => {
+                notice(mut v, l, "Could not log in", why)
+                return
+            }
+            // Messages we already have stay readable while the connection is gone.
+            .Waiting { why, seconds } => if s.logs.len() == 0 {
+                notice(mut v, l, "No connection to Discord", "$why Trying again in $seconds seconds.")
+                return
+            } else {
+                v.text_box("lost", "No connection to Discord. Trying again in $seconds seconds.", .Fill, .Hug, v.style(ui.Style {
+                    font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center), color: .Some(l.bad), pad: ui.Insets.all(6.0)
+                }))
+            }
+            .Connecting | .Online => {}
+        }
+        if name.len() == 0 {
+            notice(mut v, l, if s.place == Place.Dms { "No conversation open" } else { "No channel open" }, "Pick one on the left.")
+            return
+        }
+        if !s.can_read() {
+            if channel is .Some(c) && c.kind == .Voice {
+                voice_room(s, l, c, mut v)
+                return
+            }
+            let why = if dm is .Some(_) { "This conversation is only an example." }
+                else if channel is .Some(c) && c.kind == .Forum { "Forums are not built yet." }
+                else { "Stage channels are not built yet." }
+            notice(mut v, l, name, why)
+            return
+        }
+        if s.log() is .Some(log) { messages(s, l, log, mut v) } else { v.spacer("none", .Fill, .Fill) }
+        write(s, l, if dm is .Some(_) { "@$name" } else { "#$name" }, mut v)
+    }
+}

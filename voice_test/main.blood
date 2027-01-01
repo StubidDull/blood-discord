@@ -1,0 +1,265 @@
+/// Stage 2: a voice test with an official bot.
+///
+///     ./blood_discord_voice_test          the bot repeats what you say
+///     ./blood_discord_voice_test live     the bot is your microphone and speakers
+namespace blood_discord.voice_test
+
+priv const MS: u64 = 1_000_000
+priv const FRAME_NS: u64 = 20 * MS
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// Sends what is due on the main connection and handles at most one message.
+priv fn serve_gateway(mut conn: http.WsConn, mut g: blood_discord.net.Gateway, wait_ns: u64)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { blood_discord.net.Stop } {
+    g.tick(std.sys.Clock.now())
+    blood_discord.net.send_all(mut conn, mut g.outbox)?
+    match blood_discord.net.poll(mut conn, wait_ns)? {
+        .Text(t) => g.on_text(t, std.sys.Clock.now())
+        .Closed { code, reason } => fail blood_discord.net.closed_by_discord(code, reason)
+        .Nothing | .Binary(_) => {}
+    }
+    if g.ended is .Some(why) { fail blood_discord.net.Stop { why: why.clone() } }
+}
+
+/// Waits for a person in a voice channel.
+priv fn find_seat(mut conn: http.WsConn, mut g: blood_discord.net.Gateway) -> blood_discord.net.Seat
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls } fails { blood_discord.net.Stop } {
+    while g.me == 0 { serve_gateway(mut conn, mut g, 100 * MS)? }
+    say("Logged in as ${g.bot_name}.")
+    say("Waiting for you: join a voice channel on your server ...")
+    loop {
+        if g.someone() is .Some(seat) { return seat }
+        serve_gateway(mut conn, mut g, 100 * MS)?
+    }
+}
+
+/// Asks Discord for the voice server.
+priv fn request_ticket(mut conn: http.WsConn, mut g: blood_discord.net.Gateway, seat: blood_discord.net.Seat) -> blood_discord.net.VoiceTicket
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { blood_discord.net.Stop } {
+    g.join(seat)
+    let until = std.sys.Clock.now() + 15_000 * MS
+    while g.session_id.len() == 0 || g.ticket is .None {
+        if std.sys.Clock.now() > until {
+            fail blood_discord.net.Stop { why: "Discord did not let the bot into the channel. Does it have the Connect and Speak permissions?" }
+        }
+        serve_gateway(mut conn, mut g, 50 * MS)?
+    }
+    let .Some(ticket) = std.mem.take(mut g.ticket) else { fail blood_discord.net.Stop { why: "no voice server" } }
+    ticket
+}
+
+/// What the bot is doing with the sound.
+priv struct Parrot {
+    /// Pieces being played now, and how far we are.
+    playing: Vec<Vec<i16>>
+    at: u64 = 0
+    recorded: Vec<Vec<i16>> = []
+    /// 20 ms pieces since someone was last heard.
+    quiet: u64 = 0
+    repeats: u64 = 0
+}
+
+/// Takes what was just heard, and returns what to send.
+priv fn Parrot.step(mut p: Parrot, move heard: Option<Vec<i16>>) -> Option<Vec<i16>> needs { std.sys.Stdio } {
+    if p.at < p.playing.len() {
+        p.at += 1
+        return p.playing.get_cloned(p.at - 1)
+    }
+    match heard {
+        .Some(frame) => {
+            p.recorded.push(frame)
+            p.quiet = 0
+        }
+        .None => p.quiet += 1
+    }
+    let n = p.recorded.len()
+    // Done after 0.8 seconds of silence, or 8 seconds in total.
+    if n > 0 && (p.quiet >= 40 || n >= 400) {
+        let loudest: u64 = 0
+        for f in p.recorded { loudest = std.num.max(loudest, blood_discord.voice.loudness(f)) }
+        say("Heard ${n / 50}.${n % 50 / 5} seconds (loudest point $loudest%). Repeating it now.")
+        p.playing = std.mem.take(mut p.recorded)
+        p.at = 0
+        p.quiet = 0
+        p.repeats += 1
+    }
+    .None
+}
+
+/// Live mode: plays what was heard, and returns the next piece from the microphone.
+priv fn live_step(audio: blood_discord.voice.AudioHandle, heard: Option<Vec<i16>>) -> Option<Vec<i16>>
+    needs { blood_discord.voice.AudioLib } {
+    let size = blood_discord.voice.FRAME_VALUES
+    if heard is .Some(frame) { let _ = blood_discord.voice.AudioLib.write(audio, frame) }
+    let frame: Vec<i16> = Vec.filled(size, 0i16)
+    // Skip old sound if we fell behind by more than 100 ms.
+    while blood_discord.voice.AudioLib.waiting(audio) > size * 5 {
+        let _ = blood_discord.voice.AudioLib.read(audio, mut frame.items.slice_mut(0, size))
+    }
+    if blood_discord.voice.AudioLib.waiting(audio) < size { return .None }
+    let _ = blood_discord.voice.AudioLib.read(audio, mut frame.items.slice_mut(0, size))
+    .Some(frame)
+}
+
+/// Reads everything that has arrived from the voice server.
+priv fn receive(fd: std.os.Fd, server: std.sys.SocketAddr, mut s: blood_discord.voice.Session, mut mixer: blood_discord.voice.Mixer, mut ready: bool)
+    needs { std.sys.Net, crypto.Crypto, blood_discord.voice.DaveLib, blood_discord.voice.OpusLib } fails { blood_discord.net.Stop } {
+    let buffer = std.bytes.Bytes.new()
+    for _ in 0..100u64 {
+        buffer.clear()
+        let info = std.sys.Net.recv_from(fd, mut buffer, 4096) catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => return
+            std.sys.IoError { kind, .. } => fail blood_discord.net.Stop { why: "the voice connection failed: ${std.text.show(kind)}" }
+        }
+        if info.addr != server { continue }
+        if !ready {
+            if blood_discord.voice.read_discovery(buffer.view_of()) is .Some(mine) {
+                s.select_protocol(mine.0, mine.1)
+                ready = true
+            }
+            continue
+        }
+        if s.unpack(buffer.view_of()) is .Some(heard) { mixer.add(heard) }
+    }
+}
+
+/// The call itself. Runs until the person leaves the channel.
+priv fn call(mut main: http.WsConn, mut g: blood_discord.net.Gateway, seat: blood_discord.net.Seat, mut line: http.WsConn, mut s: blood_discord.voice.Session, fd: std.os.Fd, encoder: blood_discord.voice.Encoder, audio: Option<blood_discord.voice.AudioHandle>, mut mixer: blood_discord.voice.Mixer)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, tls.Tls, crypto.Crypto, blood_discord.voice.DaveLib, blood_discord.voice.OpusLib, blood_discord.voice.AudioLib }
+    fails { blood_discord.net.Stop } {
+    let parrot = Parrot { playing: blood_discord.voice.melody() }
+    let server: Option<std.sys.SocketAddr> = .None
+    let address_known = false
+    let next_question: u64 = 0
+    let announced = false
+    let silence_left: u64 = 0
+    let started = std.sys.Clock.now()
+    let next_frame = started
+    s.identify()
+    while g.still_there(seat) {
+        serve_gateway(mut main, mut g, MS)?
+        let now = std.sys.Clock.now()
+        s.tick(now)
+        blood_discord.net.send_all(mut line, mut s.outbox)?
+        match blood_discord.net.poll(mut line, MS)? {
+            .Text(t) => s.on_text(t, now)
+            .Binary(b) => s.on_binary(b)
+            .Closed { code, reason } => fail blood_discord.net.Stop { why: "the voice server closed the connection (code $code $reason)" }
+            .Nothing => {}
+        }
+        if s.ended is .Some(stop) { fail blood_discord.net.Stop { why: stop.why.clone() } }
+        if !announced && now > started + 30_000 * MS { fail blood_discord.net.Stop { why: "no encryption key was agreed within 30 seconds" } }
+
+        if server is .None {
+            if s.server is .Some(place) {
+                server = .Some(std.sys.SocketAddr.parse_ip(place.0, place.1) catch {
+                    _ => fail blood_discord.net.Stop { why: "the voice server sent an unusable address" }
+                })
+            }
+        }
+        let .Some(target) = server else { continue }
+        if !address_known && now >= next_question {
+            let _ = std.sys.Net.send_to(fd, target, blood_discord.voice.discovery_request(s.ssrc)) ?? 0
+            next_question = now + 1000 * MS
+        }
+        for heard in s.release_held() { mixer.add(heard) }
+        receive(fd, target, mut s, mut mixer, mut address_known)?
+
+        if now < next_frame { continue }
+        // After a long pause, start fresh instead of sending everything at once.
+        next_frame = if now > next_frame + 200 * MS { now + FRAME_NS } else { next_frame + FRAME_NS }
+        let heard = mixer.next()
+        if !s.can_send {
+            s.skip()
+            continue
+        }
+        if !announced {
+            announced = true
+            say("Connected. The call is end-to-end encrypted.")
+            say(if audio is .Some(_) { "Live: speak, and listen on your headphones. Leave the channel to stop." }
+                else { "You should hear three notes. Then say something, and the bot repeats it. Leave the channel to stop." })
+        }
+        let frame = if audio is .Some(a) {
+            if blood_discord.voice.AudioLib.ok(a) == 0 { fail blood_discord.net.Stop { why: "PipeWire reported a problem with the microphone or speakers" } }
+            live_step(a, heard)
+        } else {
+            parrot.step(move heard)
+        }
+        let opus: Option<Vec<u8>> = .None
+        if frame is .Some(f) {
+            opus = blood_discord.voice.compress(encoder, f)
+            silence_left = 5
+        } else if silence_left > 0 {
+            // Tell the listeners that we stopped on purpose.
+            silence_left -= 1
+            opus = .Some(blood_discord.voice.SILENCE.to_vec())
+        }
+        if opus is .Some(bytes) {
+            if s.pack(bytes) is .Some(packet) { let _ = std.sys.Net.send_to(fd, target, packet) ?? 0 }
+        } else {
+            s.skip()
+        }
+    }
+    say("You left the channel.")
+}
+
+priv fn print_counters(s: blood_discord.voice.Session) needs { std.sys.Stdio } {
+    let c = s.counters
+    say("Packets: ${c.sent} sent, ${c.received} received, ${c.early} early, ${c.before_group} from before we had the key, ${c.unprotected} refused because they were not end-to-end encrypted, ${c.undecrypted} not decrypted (code ${c.last_problem}), ${c.unopened} not opened.")
+}
+
+priv fn run(live: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto, blood_discord.voice.DaveLib, blood_discord.voice.OpusLib, blood_discord.voice.AudioLib }
+    fails { blood_discord.net.Stop, std.sys.IoError } {
+    let g = blood_discord.net.Gateway.new(blood_discord.net.load_bot_token()?)
+    say("Connecting to Discord ...")
+    let main = blood_discord.net.open(blood_discord.net.GATEWAY_URL)?
+    defer http.WsConn.close(move main, http.WsClose.normal(), 2000)
+    let seat = find_seat(mut main, mut g)?
+    say("Found you. Joining the channel ...")
+    let ticket = request_ticket(mut main, mut g, seat)?
+    let line = blood_discord.net.open("wss://${ticket.endpoint}/?v=8")?
+    defer http.WsConn.close(move line, http.WsClose.normal(), 2000)
+
+    let .Some(dave) = blood_discord.voice.DaveLib.new(g.me) else { fail blood_discord.net.Stop { why: "libdave could not start" } }
+    defer blood_discord.voice.DaveLib.free(dave)
+    let .Some(encoder) = blood_discord.voice.new_encoder() else { fail blood_discord.net.Stop { why: "Opus could not start" } }
+    defer blood_discord.voice.OpusLib.encoder_destroy(encoder)
+    let audio: Option<blood_discord.voice.AudioHandle> = .None
+    if live {
+        audio = blood_discord.voice.AudioLib.open([], [])
+        if audio is .None { fail blood_discord.net.Stop { why: "PipeWire could not open the microphone and speakers" } }
+    }
+    let fd = std.sys.Net.socket(std.sys.IpFamily.V4, std.sys.SockKind.Datagram)?
+    defer std.sys.Net.close(move fd) ?? ()
+    std.sys.Net.set_nonblocking(fd, true)?
+
+    let mixer = blood_discord.voice.Mixer.new()
+    let blood_discord.net.VoiceTicket { token, .. } = move ticket
+    let s = blood_discord.voice.Session.new(g.me, seat, g.session_id, move token, dave)
+    let result = try call(mut main, mut g, seat, mut line, mut s, fd, encoder, audio, mut mixer)
+    print_counters(s)
+    mixer.close()
+    if audio is .Some(a) { blood_discord.voice.AudioLib.close(a) }
+    g.leave(seat.guild)
+    blood_discord.net.send_all(mut main, mut g.outbox) ?? ()
+    result?
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, crypto.awslc.Sys, crypto.awslc.Live,
+        blood_discord.voice.DaveLib, blood_discord.voice.OpusLib, blood_discord.voice.AudioLib
+    } {
+        let args = std.os.args()
+        let live = args.len() > 0 && args[0] == "live"
+        try {
+            run(live)?
+            0
+        } catch {
+            blood_discord.net.Stop { why, .. } => { say("Stopped: $why"); 1 }
+            std.sys.IoError { kind, .. } => { say("System problem: ${std.text.show(kind)}"); 1 }
+        }
+    }
+}

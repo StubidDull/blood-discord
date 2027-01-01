@@ -5,5 +5,26 @@ Package {
     entry: "blood_discord.main"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "crypto.awslc", source: .Blood, caps: [.Random], allow_ffi: true }
     ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        symbols: ["bd_*", "opus_*"]
+        linux: Link {
+            c_sources: ["native/dave_bridge.c", "native/audio_pipewire.c", "native/audio_devices.c", "native/fonts.c"]
+            include_dirs: ["vendor/libdave/include"]
+            c_flags: ["-std=gnu23", "-I/usr/include/pipewire-0.3", "-I/usr/include/spa-0.2"]
+            libs: ["dave", "opus", "pipewire-0.3"]
+            lib_dirs: ["vendor/libdave/lib"]
+        }
+    }
 }

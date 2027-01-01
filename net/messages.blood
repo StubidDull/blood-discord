@@ -1,0 +1,220 @@
+/// Messages, turned from Discord's JSON into what the window shows.
+namespace blood_discord.net
+
+/// A picture to load. `w` and `h` are the size it is shown at.
+@derive(Eq, Show) pub struct Picture { pub url: str, pub w: f32, pub h: f32 }
+
+@derive(Eq, Show) pub struct Message {
+    pub id: u64
+    pub channel: u64
+    /// 0 in direct messages.
+    pub guild: u64
+    pub author: u64
+    pub name: str
+    /// Where the author's picture is, or "".
+    pub avatar: str
+    pub text: str
+    /// Seconds since 1970, and the same as text in local time.
+    pub at: i64
+    pub day: str
+    pub clock: str
+    pub edited: bool
+    /// "Name: start of the message" if this is an answer, or "".
+    pub answers: str
+    pub pictures: Vec<Picture>
+    /// Names of attached files that are not pictures.
+    pub files: Vec<str>
+    /// Whether it mentions this account.
+    pub calls_me: bool
+    /// Something that happened, such as "joined the server", instead of something said.
+    pub event: bool
+    /// The number we gave it when sending, or "".
+    pub nonce: str
+}
+
+/// A name for an ID.
+@derive(Eq, Show) pub struct Named { pub id: u64, pub name: str }
+
+priv fn name_of(list: Vec<Named>, id: u64) -> Option<str> {
+    if list.find({ x => x.id == id }) is .Some(x) { .Some(x.name) } else { .None }
+}
+
+/// What one of Discord's <...> codes means, if we know.
+priv fn meaning(code: str, people: Vec<Named>, channels: Vec<Named>) -> Option<str> {
+    if code.starts_with("@&") { return .Some("@role") }
+    if code.starts_with("@") {
+        let digits = code.replace("@", "").replace("!", "")
+        let id = std.num.parse_u64(digits) ?? 0
+        if id == 0 { return .None }
+        return if name_of(people, id) is .Some(n) { .Some("@$n") } else { .None }
+    }
+    if code.starts_with("#") {
+        let id = std.num.parse_u64(code.replace("#", "")) ?? 0
+        return if name_of(channels, id) is .Some(n) { .Some("#$n") } else { .None }
+    }
+    // A server's own emoji: <:name:id>, or <a:name:id> if it moves.
+    let parts = code.split(":")
+    if parts.len() == 3 && (parts[0] == "" || parts[0] == "a") { return .Some(":${parts[1]}:") }
+    .None
+}
+
+/// Replaces codes such as <@123> with names. Codes we can't explain stay as they are.
+pub fn readable(text: str, people: Vec<Named>, channels: Vec<Named>) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let open = text.find_from("<", at) ?? text.len()
+        out.push(text[at..open])
+        if open == text.len() { break }
+        let close = text.find_from(">", open) ?? text.len()
+        if close < text.len() {
+            if meaning(text[open + 1..close].clone(), people, channels) is .Some(s) {
+                out.push(s)
+                at = close + 1
+                continue
+            }
+        }
+        out.push("<")
+        at = open + 1
+    }
+    out
+}
+
+/// The name people see: the display name, or the user name if there is none.
+pub fn display_name(user: std.json.Value) -> str {
+    let shown = text_at(user, "global_name")
+    if shown.len() > 0 { shown } else { text_at(user, "username") }
+}
+
+pub fn avatar_url(user: std.json.Value) -> str {
+    let hash = text_at(user, "avatar")
+    if hash.len() == 0 { "" } else { "https://cdn.discordapp.com/avatars/${id_at(user, "id")}/$hash.png?size=64" }
+}
+
+priv const BOX_W: f32 = 400.0
+priv const BOX_H: f32 = 300.0
+
+/// The size at which a picture of `w` by `h` fits into the chat. Small ones keep their size.
+pub fn fit(w: u64, h: u64) -> (f32, f32) {
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    let scale = std.num.min(1.0f32, std.num.min(BOX_W / fw, BOX_H / fh))
+    (std.num.max(fw * scale, 1.0f32), std.num.max(fh * scale, 1.0f32))
+}
+
+/// Asks Discord's picture server for the size we need instead of the original.
+priv fn smaller(url: str, w: f32, h: f32) -> str {
+    let join = if !url.contains("?") { "?" } else if url.ends_with("&") || url.ends_with("?") { "" } else { "&" }
+    "$url${join}format=webp&width=${(w * 2.0).to_u64()}&height=${(h * 2.0).to_u64()}"
+}
+
+/// What the "message" says if it only reports an event.
+priv fn event_text(kind: u64) -> Option<str> {
+    match kind {
+        0 | 19 | 20 | 23 => .None
+        1 => .Some("added someone to the group.")
+        2 => .Some("removed someone from the group.")
+        3 => .Some("started a call.")
+        6 => .Some("pinned a message.")
+        7 => .Some("joined the server.")
+        8 | 9 | 10 | 11 => .Some("boosted the server.")
+        18 => .Some("started a thread.")
+        _ => .Some("did something this app can't show yet.")
+    }
+}
+
+/// Text for messages that have no text of their own, for example those made by bots.
+priv fn stand_in(v: std.json.Value) -> str {
+    let out = ""
+    if v.get_view("embeds") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(x) = list.at_view(i) else { continue }
+            for part in [text_at(x, "title"), text_at(x, "description")] {
+                if part.len() == 0 { continue }
+                if out.len() > 0 { out.push("\n") }
+                out.push(part)
+            }
+        }
+    }
+    if v.get_view("sticker_items") is .Some(list) {
+        if list.at_view(0) is .Some(x) { out.push("Sticker: ${text_at(x, "name")}") }
+    }
+    out
+}
+
+/// The first part of `text` on one line.
+pub fn snippet(text: str, most: u64) -> str {
+    let line = text.replace("\n", " ")
+    if line.len() <= most { return line }
+    let cut = line[0..line.floor_char_boundary(most)].clone()
+    "$cut..."
+}
+
+/// Reads one message. `me` is this account's ID.
+pub fn read_message(v: std.json.Value, me: u64) -> Message needs { std.sys.Clock } {
+    let people: Vec<Named> = []
+    let calls_me = false
+    if v.get_view("mentions") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(user) = list.at_view(i) else { continue }
+            let id = id_at(user, "id")
+            if id == me { calls_me = true }
+            people.push(Named { id, name: display_name(user) })
+        }
+    }
+    if v.get_view("mention_everyone") is .Some(x) && (x.as_bool() ?? false) { calls_me = true }
+
+    let pictures: Vec<Picture> = []
+    let files: Vec<str> = []
+    if v.get_view("attachments") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(x) = list.at_view(i) else { continue }
+            let w = number_at(x, "width") ?? 0
+            let h = number_at(x, "height") ?? 0
+            if text_at(x, "content_type").starts_with("image/") && w > 0 && h > 0 {
+                let size = fit(w, h)
+                pictures.push(Picture { url: smaller(text_at(x, "proxy_url"), size.0, size.1), w: size.0, h: size.1 })
+            } else {
+                files.push(text_at(x, "filename"))
+            }
+        }
+    }
+
+    let answers = ""
+    if v.get_view("referenced_message") is .Some(x) {
+        if x.get_view("author") is .Some(user) {
+            answers = "${display_name(user)}: ${snippet(readable(text_at(x, "content"), people, []), 80)}"
+        }
+    }
+    let text = readable(text_at(v, "content"), people, [])
+    let event = event_text(number_at(v, "type") ?? 0)
+    if event is .Some(what) { text = what.clone() }
+    if text.len() == 0 { text = stand_in(v) }
+    if text.len() == 0 && pictures.len() == 0 && files.len() == 0 { text = "(This app can't show this message yet.)" }
+
+    let author: u64 = 0
+    let name = "Unknown"
+    let avatar = ""
+    if v.get_view("author") is .Some(user) {
+        author = id_at(user, "id")
+        name = display_name(user)
+        avatar = avatar_url(user)
+    }
+    let sent = std.time.parse_rfc3339(text_at(v, "timestamp")) catch {
+        std.Malformed { .. } => std.time.Timestamp { ns: 0 }
+    }
+    let local = std.time.local(sent) catch {
+        std.sys.IoError { .. } => std.time.utc(sent)
+    }
+    Message {
+        id: id_at(v, "id"), channel: id_at(v, "channel_id"), guild: id_at(v, "guild_id")
+        author, name, avatar, text
+        at: sent.ns / 1_000_000_000
+        day: std.time.format_civil(local, "%e %B %Y").trim()
+        clock: std.time.format_civil(local, "%H:%M")
+        edited: text_at(v, "edited_timestamp").len() > 0
+        answers, pictures, files, calls_me
+        event: event is .Some(_)
+        nonce: text_at(v, "nonce")
+    }
+}

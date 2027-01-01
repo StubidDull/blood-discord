@@ -1,0 +1,267 @@
+/// Which servers and channels this account can see.
+///
+/// Discord sends every channel, also the ones we may not look at, so the permissions have to be
+/// worked out here: https://docs.discord.com/developers/topics/permissions
+/// These functions only change `Directory`; they never touch the network.
+namespace blood_discord.net
+
+@derive(Copy, Eq, Show) pub enum ChannelKind { Text, Announcement, Voice, Stage, Forum }
+
+/// A channel as the window shows it.
+@derive(Eq, Show) pub struct Channel { pub id: u64, pub name: str, pub kind: ChannelKind, pub can_send: bool = true, pub can_join: bool = true }
+
+/// Channels under one heading. The heading with ID 0 is for channels without a category.
+@derive(Eq, Show) pub struct Category { pub id: u64, pub name: str, pub channels: Vec<Channel> }
+
+/// A server with only what this account can see, in the order Discord shows it.
+@derive(Eq, Show) pub struct Server {
+    pub id: u64
+    pub name: str
+    pub categories: Vec<Category>
+    /// Where the server's picture is, or "".
+    pub icon: str = ""
+    /// Whether the server wants notifications for every message, not only for mentions.
+    pub noisy: bool = false
+}
+
+priv const ADMINISTRATOR: u64 = 1 << 3
+priv const VIEW_CHANNEL: u64 = 1 << 10
+priv const SEND_MESSAGES: u64 = 1 << 11
+priv const CONNECT: u64 = 1 << 20
+/// Set on channels whose details Discord hides from us.
+priv const OBFUSCATED: u64 = 1 << 17
+priv const EVERYTHING: u64 = std.u64.MAX
+priv const CATEGORY: u64 = 4
+
+/// Extra rights for one role or person in one channel.
+@derive(Copy) priv struct Overwrite { id: u64, allow: u64, deny: u64 }
+@derive(Copy) priv struct Role { id: u64, permissions: u64 }
+
+/// A channel as Discord describes it. `kind` is Discord's number.
+priv struct RawChannel {
+    id: u64
+    name: str
+    kind: u64
+    parent: u64
+    position: i64
+    hidden: bool
+    overwrites: Vec<Overwrite>
+}
+
+priv struct Guild {
+    id: u64
+    name: str
+    owner: u64
+    icon: str
+    noisy: bool
+    my_roles: Vec<u64>
+    roles: Vec<Role>
+    channels: Vec<RawChannel>
+}
+
+pub struct Directory {
+    pub me: u64 = 0
+    priv guilds: Vec<Guild> = []
+}
+
+priv fn number(v: std.json.Value, key: str) -> i64 {
+    if v.get_view(key) is .Some(x) { x.as_i64() ?? 0 } else { 0 }
+}
+
+/// Turns the list `v[key]` into our own type.
+priv fn each<T>(v: std.json.Value, key: str, read: |std.json.Value| -> T) -> Vec<T> {
+    let out: Vec<T> = []
+    if v.get_view(key) is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(x) { out.push(read(x)) }
+        }
+    }
+    out
+}
+
+priv fn read_role(v: std.json.Value) -> Role { Role { id: id_at(v, "id"), permissions: id_at(v, "permissions") } }
+
+priv fn read_overwrite(v: std.json.Value) -> Overwrite {
+    Overwrite { id: id_at(v, "id"), allow: id_at(v, "allow"), deny: id_at(v, "deny") }
+}
+
+priv fn read_channel(v: std.json.Value) -> RawChannel {
+    RawChannel {
+        id: id_at(v, "id")
+        name: text_at(v, "name")
+        kind: number_at(v, "type") ?? 99
+        parent: id_at(v, "parent_id")
+        position: number(v, "position")
+        hidden: (number_at(v, "flags") ?? 0) & OBFUSCATED != 0
+        overwrites: each(v, "permission_overwrites", read_overwrite)
+    }
+}
+
+/// The role IDs in a server member's entry. They are a plain list of texts.
+priv fn read_my_roles(member: std.json.Value) -> Vec<u64> {
+    each(member, "roles") { x => std.num.parse_u64(x.as_str() ?? "") ?? 0 }
+}
+
+priv fn read_guild(d: std.json.Value, me: u64) -> Guild {
+    let my_roles: Vec<u64> = []
+    if d.get_view("members") is .Some(members) {
+        for i in 0..members.len() {
+            let .Some(member) = members.at_view(i) else { continue }
+            let .Some(user) = member.get_view("user") else { continue }
+            if id_at(user, "id") == me { my_roles = read_my_roles(member) }
+        }
+    }
+    Guild {
+        id: id_at(d, "id")
+        name: text_at(d, "name")
+        owner: id_at(d, "owner_id")
+        icon: text_at(d, "icon")
+        noisy: number_at(d, "default_message_notifications") == .Some(0)
+        my_roles
+        roles: each(d, "roles", read_role)
+        channels: each(d, "channels", read_channel)
+    }
+}
+
+/// What `me` may do in the whole server.
+priv fn Guild.base(g: Guild, me: u64) -> u64 {
+    if g.owner == me { return EVERYTHING }
+    let can: u64 = 0
+    for r in g.roles {
+        // The role everybody has carries the server's own ID.
+        if r.id == g.id || g.my_roles.contains(r.id) { can = can | r.permissions }
+    }
+    if can & ADMINISTRATOR != 0 { EVERYTHING } else { can }
+}
+
+/// What `me` may do in `c`. Nothing if we can't see it. First the rules for everybody count, then those for our roles, then
+/// those for us personally; each step can undo the one before.
+priv fn Guild.rights(g: Guild, me: u64, base: u64, c: RawChannel) -> u64 {
+    if c.hidden { return 0 }
+    if base == EVERYTHING { return base }
+    let can = base
+    for o in c.overwrites {
+        if o.id == g.id { can = (can & ~o.deny) | o.allow }
+    }
+    let allow: u64 = 0
+    let deny: u64 = 0
+    for o in c.overwrites {
+        if o.id != g.id && g.my_roles.contains(o.id) {
+            allow = allow | o.allow
+            deny = deny | o.deny
+        }
+    }
+    can = (can & ~deny) | allow
+    for o in c.overwrites {
+        if o.id == me { can = (can & ~o.deny) | o.allow }
+    }
+    if can & VIEW_CHANNEL != 0 { can } else { 0 }
+}
+
+/// Our name for Discord's channel number, if it is something the list shows.
+priv fn kind_of(kind: u64) -> Option<ChannelKind> {
+    match kind {
+        0 => .Some(.Text)
+        2 => .Some(.Voice)
+        5 => .Some(.Announcement)
+        13 => .Some(.Stage)
+        15 | 16 => .Some(.Forum)
+        _ => .None
+    }
+}
+
+/// Discord lists voice channels below the others, then goes by position, then by age.
+priv fn sort_key(c: RawChannel) -> (bool, i64, u64) { (c.kind == 2 || c.kind == 13, c.position, c.id) }
+
+priv fn Guild.visible(g: Guild, me: u64) -> Server {
+    let base = g.base(me)
+    let order: Vec<(bool, i64, u64)> = []
+    for c in g.channels { order.push(sort_key(c)) }
+    order.sort()
+
+    let categories: Vec<Category> = [Category { id: 0, name: "", channels: [] }]
+    for key in order {
+        for c in g.channels {
+            if c.id == key.2 && c.kind == CATEGORY { categories.push(Category { id: c.id, name: c.name.clone(), channels: [] }) }
+        }
+    }
+    for key in order {
+        for c in g.channels {
+            if c.id != key.2 { continue }
+            let can = g.rights(me, base, c)
+            if can == 0 { continue }
+            let .Some(kind) = kind_of(c.kind) else { continue }
+            let at = categories.find_index { x => x.id == c.parent } ?? 0
+            categories[at].channels.push(Channel { id: c.id, name: c.name.clone(), kind, can_send: can & SEND_MESSAGES != 0, can_join: can & CONNECT != 0 })
+        }
+    }
+    // A category is visible only if something in it is.
+    categories.retain { x => x.channels.len() > 0 }
+    let icon = if g.icon.len() == 0 { "" } else { "https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=96" }
+    Server { id: g.id, name: g.name.clone(), categories, icon, noisy: g.noisy }
+}
+
+/// Everything this account can see. Oldest servers first.
+pub fn Directory.servers(d: Directory) -> Vec<Server> {
+    let out: Vec<Server> = []
+    for g in d.guilds { out.push(g.visible(d.me)) }
+    out.sort_by_key { s => s.id }
+    out
+}
+
+/// Adds `item`, or puts it in place of the one with the same ID.
+priv fn put_channel(mut list: Vec<RawChannel>, move item: RawChannel) {
+    list.retain { x => x.id != item.id }
+    list.push(item)
+}
+
+/// Updates the directory from one of Discord's events. Returns whether anything may have changed.
+pub fn Directory.on_event(mut d: Directory, name: str, v: std.json.Value) -> bool {
+    if name == "READY" {
+        d.guilds.clear()
+        if v.get_view("user") is .Some(user) { d.me = id_at(user, "id") }
+        return true
+    }
+    let unavailable = if v.get_view("unavailable") is .Some(x) { x.as_bool() ?? false } else { false }
+    if name == "GUILD_CREATE" {
+        if unavailable { return false }
+        let guild = read_guild(v, d.me)
+        d.guilds.retain { g => g.id != guild.id }
+        d.guilds.push(guild)
+        return true
+    }
+    let id = if name == "GUILD_UPDATE" || name == "GUILD_DELETE" { id_at(v, "id") } else { id_at(v, "guild_id") }
+    let .Some(at) = d.guilds.find_index { g => g.id == id } else { return false }
+    match name {
+        "GUILD_UPDATE" => {
+            d.guilds[at].name = text_at(v, "name")
+            d.guilds[at].owner = id_at(v, "owner_id")
+            d.guilds[at].icon = text_at(v, "icon")
+            d.guilds[at].noisy = number_at(v, "default_message_notifications") == .Some(0)
+        }
+        // "Unavailable" means Discord has an outage there. We are still a member.
+        "GUILD_DELETE" => if unavailable { return false } else { let _ = d.guilds.try_remove(at) }
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" => put_channel(mut d.guilds[at].channels, read_channel(v))
+        "CHANNEL_DELETE" => {
+            let gone = id_at(v, "id")
+            d.guilds[at].channels.retain { c => c.id != gone }
+        }
+        "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => {
+            let .Some(x) = v.get_view("role") else { return false }
+            let role = read_role(x)
+            d.guilds[at].roles.retain { r => r.id != role.id }
+            d.guilds[at].roles.push(role)
+        }
+        "GUILD_ROLE_DELETE" => {
+            let gone = id_at(v, "role_id")
+            d.guilds[at].roles.retain { r => r.id != gone }
+        }
+        "GUILD_MEMBER_UPDATE" => {
+            let .Some(user) = v.get_view("user") else { return false }
+            if id_at(user, "id") != d.me { return false }
+            d.guilds[at].my_roles = read_my_roles(v)
+        }
+        _ => return false
+    }
+    true
+}

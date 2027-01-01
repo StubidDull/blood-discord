@@ -1,0 +1,15 @@
+/// Secrets live in KWallet. We reach it through `secret-tool`, which is part of Fedora.
+namespace blood_discord.net
+
+/// Reads the bot token from KWallet. It is never printed or written anywhere.
+pub fn load_bot_token() -> std.Redacted<str> needs { std.sys.Process } fails { Stop } {
+    let cmd = std.sys.command("secret-tool")
+    cmd.args = ["lookup", "app", "blood-discord", "kind", "bot-token"]
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail Stop { why: "Could not start secret-tool.", retry: false }
+        std.sys.Nonzero { .. } => fail Stop { why: "There is no bot token in KWallet yet (see README).", retry: false }
+    }
+    let token = out.stdout.trim()
+    if token.len() == 0 { fail Stop { why: "The stored bot token is empty.", retry: false } }
+    std.Redacted.new(token)
+}

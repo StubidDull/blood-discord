@@ -1,0 +1,59 @@
+namespace blood_discord.net
+
+test "the bot logs in, sees people in voice channels and gets a ticket" {
+    let g = Gateway.new(std.Redacted.new("abc"))
+    g.on_text("{\"op\":10,\"d\":{\"heartbeat_interval\":1000}}", 0)
+    assert g.outbox.len() == 1
+    g.on_text("{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"user\":{\"id\":\"10\",\"username\":\"tester\"}}}", 0)
+    assert g.me == 10 && g.bot_name == "tester"
+    g.on_text("{\"op\":0,\"s\":2,\"t\":\"GUILD_CREATE\",\"d\":{\"id\":\"20\",\"voice_states\":[{\"user_id\":\"50\",\"channel_id\":\"30\",\"self_mute\":true}],\"members\":[{\"nick\":\"Jo\",\"user\":{\"id\":\"50\",\"username\":\"jonas\"}}]}}", 0)
+    assert g.people == [Person { user: 50, guild: 20, channel: 30, name: "Jo", muted: true }]
+    g.on_text("{\"op\":0,\"s\":3,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"60\",\"channel_id\":\"30\",\"member\":{\"user\":{\"username\":\"music\",\"bot\":true}}}}", 0)
+    assert g.people.len() == 2 && g.someone() == .Some(Seat { user: 50, guild: 20, channel: 30 })
+    g.on_text("{\"op\":0,\"s\":4,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"10\",\"channel_id\":\"30\",\"session_id\":\"s1\"}}", 0)
+    g.on_text("{\"op\":0,\"s\":5,\"t\":\"VOICE_SERVER_UPDATE\",\"d\":{\"guild_id\":\"20\",\"token\":\"t\",\"endpoint\":\"voice.example:443\"}}", 0)
+    assert g.session_id == "s1" && g.ticket is .Some(_)
+    assert g.own == [OwnPlace { guild: 20, channel: 30, session_id: "s1" }]
+    // Unmuting keeps the name, even if Discord doesn't repeat it.
+    g.on_text("{\"op\":0,\"s\":6,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"50\",\"channel_id\":\"31\"}}", 0)
+    assert g.people[0] == Person { user: 50, guild: 20, channel: 31, name: "Jo" }
+    g.on_text("{\"op\":0,\"s\":7,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"50\",\"channel_id\":null}}", 0)
+    assert g.someone() is .None && !g.still_there(Seat { user: 50, guild: 20, channel: 31 })
+}
+
+test "voice wishes are written the way Discord wants them" {
+    let g = Gateway.new(std.Redacted.new("abc"))
+    g.move_to(Move { guild: 20, channel: 30, muted: true, deaf: false })
+    g.move_to(Move { guild: 20, channel: 0, muted: false, deaf: false })
+    if g.outbox[0] is .Text(t) { assert t == "{\"op\":4,\"d\":{\"guild_id\":\"20\",\"channel_id\":\"30\",\"self_mute\":true,\"self_deaf\":false}}" } else { assert false }
+    if g.outbox[1] is .Text(t) { assert t.contains("\"channel_id\":null") } else { assert false }
+}
+
+test "the heartbeat carries the last number Discord sent" {
+    let g = Gateway.new(std.Redacted.new("abc"))
+    g.on_text("{\"op\":10,\"s\":null,\"d\":{\"heartbeat_interval\":1000}}", 0)
+    g.on_text("{\"op\":0,\"s\":7,\"t\":\"X\",\"d\":{}}", 0)
+    g.outbox.clear()
+    g.tick(499_999_999)
+    assert g.outbox.len() == 0
+    g.tick(500_000_000)
+    if g.outbox[0] is .Text(t) { assert t == "{\"op\":1,\"d\":7}" } else { assert false }
+}
+
+test "a connection that stops answering is given up" {
+    let g = Gateway.new(std.Redacted.new("abc"))
+    g.on_text("{\"op\":10,\"d\":{\"heartbeat_interval\":1000}}", 0)
+    g.tick(1_000_000_000)
+    g.on_text("{\"op\":11}", 0)
+    g.tick(2_000_000_000)
+    assert g.ended is .None
+    g.tick(3_000_000_000)
+    assert g.ended is .Some(_)
+}
+
+test "we only try again when it can help, and wait longer each time" {
+    assert !closed_by_discord(4004, "").retry && !closed_by_discord(4014, "").retry
+    assert closed_by_discord(4009, "").retry && closed_by_discord(0, "").retry
+    assert next_wait(0, false) == 5 && next_wait(5, false) == 10
+    assert next_wait(200, false) == 300 && next_wait(300, true) == 5
+}

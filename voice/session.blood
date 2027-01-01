@@ -1,0 +1,369 @@
+/// One voice call: what Discord's voice server tells us, and what we answer.
+/// Like `Gateway`, this only changes `Session` and fills its `outbox`. It never touches the
+/// network, so tests can play the server.
+namespace blood_discord.voice
+
+/// Keep at most one second of sound from unknown people.
+priv const MAX_HELD: u64 = 50
+
+@derive(Copy) pub struct Counters {
+    pub sent: u64 = 0
+    pub received: u64 = 0
+    /// Packets with a wrong outer key. Should stay 0.
+    pub unopened: u64 = 0
+    /// Packets we couldn't decrypt end to end. Should stay 0.
+    pub undecrypted: u64 = 0
+    /// The same, but from before we were part of the encryption group. The others still use a key
+    /// then that we never get, so nobody can decrypt these. About a second's worth is normal.
+    pub before_group: u64 = 0
+    /// Packets that were not end-to-end encrypted at all. Apps may send such sound for a moment while
+    /// a call's encryption starts. We never play it.
+    pub unprotected: u64 = 0
+    /// libdave's code for the latest of those.
+    pub last_problem: i64 = 0
+    /// Packets that came before Discord told us who is speaking. They are kept and used then.
+    pub early: u64 = 0
+}
+
+pub struct Session {
+    priv me: u64
+    priv guild: u64
+    priv channel: u64
+    priv session_id: str
+    priv token: std.Redacted<str>
+    dave: DaveHandle
+    pub ssrc: u32 = 0
+    /// Where to send sound: address and port of the voice server.
+    pub server: Option<(str, u16)> = .None
+    priv key: Vec<u8> = []
+    /// True once everyone in the call has our encryption key.
+    pub can_send: bool = false
+    pub outbox: Vec<blood_discord.net.Outgoing> = []
+    pub ended: Option<blood_discord.net.Stop> = .None
+    /// The other people in the call, as the voice server lists them.
+    pub others: Vec<u64> = []
+    /// People who left since somebody last looked.
+    pub gone: Vec<u64> = []
+    /// Whether we were ever part of the encryption group.
+    priv grouped: bool = false
+    /// The voice server has not answered our last "I'm still here" yet.
+    priv unanswered: bool = false
+    priv cipher: Cipher = Cipher.Aes
+    /// Which voice stream (SSRC) belongs to which person.
+    priv people: Map<u32, u64> = Map.new()
+    /// Announced changes of the encryption key that are not active yet.
+    priv waiting: Map<u64, u64> = Map.new()
+    /// Sound whose speaker we don't know yet.
+    priv held: Vec<Packet> = []
+    priv seq_ack: i64 = -1
+    priv beat_ns: u64 = 0
+    priv next_beat: u64 = 0
+    priv packet_counter: u32 = 0
+    priv sequence: u16 = 0
+    priv timestamp: u32 = 0
+    pub counters: Counters = Counters {}
+}
+
+pub fn Session.new(me: u64, seat: blood_discord.net.Seat, session_id: str, move token: std.Redacted<str>, dave: DaveHandle) -> Session {
+    Session { me, guild: seat.guild, channel: seat.channel, session_id: session_id.clone(), token, dave }
+}
+
+/// Ends the call. Trying again makes sense unless `final`.
+priv fn Session.end(mut s: Session, why: str, final: bool) {
+    s.can_send = false
+    s.ended = .Some(blood_discord.net.Stop { why: why.clone(), retry: !final })
+}
+
+/// Whether the voice server accepted us.
+pub fn Session.connected(s: Session) -> bool { s.key.len() == 32 }
+
+/// Someone is in the call.
+priv fn Session.welcome(mut s: Session, user: u64) needs { DaveLib } {
+    if user == 0 || user == s.me { return }
+    let _ = DaveLib.add_user(s.dave, user)
+    if !s.others.contains(user) { s.others.push(user) }
+}
+
+priv fn Session.say(mut s: Session, move text: str) { s.outbox.push(.Text(text)) }
+
+/// The first message: who we are and which encryption we support.
+pub fn Session.identify(mut s: Session) needs { DaveLib } {
+    let token = blood_discord.net.quoted(s.token.expose().to_owned())
+    let session_id = blood_discord.net.quoted(s.session_id)
+    let version = DaveLib.max_version()
+    s.say("{\"op\":0,\"d\":{\"server_id\":\"${s.guild}\",\"user_id\":\"${s.me}\",\"session_id\":$session_id,\"token\":$token,\"max_dave_protocol_version\":$version}}")
+}
+
+pub fn Session.tick(mut s: Session, now: u64) {
+    if s.beat_ns == 0 || now < s.next_beat { return }
+    if s.unanswered {
+        s.end("The voice server stopped answering.", false)
+        return
+    }
+    s.unanswered = true
+    s.say("{\"op\":3,\"d\":{\"t\":${now / 1_000_000},\"seq_ack\":${s.seq_ack}}}")
+    s.next_beat = now + s.beat_ns
+}
+
+/// Call this with our public address, once it is known.
+pub fn Session.select_protocol(mut s: Session, address: str, port: u16) {
+    let quoted = blood_discord.net.quoted(address)
+    s.say("{\"op\":1,\"d\":{\"protocol\":\"udp\",\"data\":{\"address\":$quoted,\"port\":$port,\"mode\":\"${s.cipher.mode()}\"}}}")
+}
+
+priv fn binary(opcode: u8, body: [u8]) -> blood_discord.net.Outgoing {
+    let b: Vec<u8> = [opcode]
+    for x in body { b.push(x) }
+    .Binary(b)
+}
+
+/// Starts a new encryption group and introduces us to it.
+priv fn Session.start_group(mut s: Session, version: u64) needs { DaveLib } {
+    s.can_send = false
+    // Not encrypted yet, for example while nobody else is here. We wait silently: Discord announces
+    // the encryption when it starts. Until then `can_send` stays false.
+    if version == 0 { return }
+    DaveLib.init(s.dave, version.to_u32(), s.channel)
+    let out: Vec<u8> = Vec.filled(8192, 0u8)
+    let n = DaveLib.key_package(s.dave, mut out.items.slice_mut(0, 8192))
+    if n <= 0 {
+        s.end("The encryption library could not create a key.", true)
+        return
+    }
+    s.outbox.push(binary(26, out.view_of()[0..n.to_u64()]))
+}
+
+/// Uses the new key for sending from now on.
+priv fn Session.activate(mut s: Session) needs { DaveLib } {
+    s.can_send = DaveLib.update_sender(s.dave, s.ssrc) == 1
+    if s.can_send { s.grouped = true }
+}
+
+/// We know the new key. Use it now, or tell Discord that we are ready and wait for the signal.
+priv fn Session.prepared(mut s: Session, transition: u64, version: u64) needs { DaveLib } {
+    if transition == 0 {
+        s.activate()
+    } else {
+        s.waiting.insert(transition, version)
+        s.say("{\"op\":23,\"d\":{\"transition_id\":$transition}}")
+    }
+}
+
+/// The result of joining a new group: 1 joined, 0 ignored, -1 failed.
+priv fn Session.joined(mut s: Session, result: i32, transition: u64) needs { DaveLib } {
+    if result == 1 {
+        DaveLib.update_receivers(s.dave)
+        s.prepared(transition, 1)
+    } else if result < 0 {
+        // Ask to be added again, as the protocol describes.
+        s.say("{\"op\":31,\"d\":{\"transition_id\":$transition}}")
+        s.start_group(1)
+    }
+}
+
+priv fn Session.on_description(mut s: Session, d: std.json.Value) needs { DaveLib } {
+    let key: Vec<u8> = []
+    if d.get_view("secret_key") is .Some(numbers) {
+        for i in 0..numbers.len() {
+            if numbers.at_view(i) is .Some(n) { key.push((n.as_u64() ?? 0).to_u8()) }
+        }
+    }
+    if key.len() != 32 || blood_discord.net.text_at(d, "mode") != s.cipher.mode() {
+        s.end("The voice server chose an unknown encryption.", true)
+        return
+    }
+    s.key = key
+    // Sending "speaking" once is required before any sound.
+    s.say("{\"op\":5,\"d\":{\"speaking\":1,\"delay\":0,\"ssrc\":${s.ssrc}}}")
+    s.start_group(blood_discord.net.number_at(d, "dave_protocol_version") ?? 0)
+}
+
+priv fn Session.on_ready(mut s: Session, d: std.json.Value) {
+    let aes = false
+    let xchacha = false
+    if d.get_view("modes") is .Some(modes) {
+        for i in 0..modes.len() {
+            let .Some(m) = modes.at_view(i) else { continue }
+            let name = m.as_str() ?? ""
+            if name == AES_MODE { aes = true }
+            if name == XCHACHA_MODE { xchacha = true }
+        }
+    }
+    if !aes && !xchacha {
+        s.end("The voice server offers no encryption we know.", true)
+        return
+    }
+    s.cipher = if aes { Cipher.Aes } else { Cipher.XChaCha }
+    s.ssrc = (blood_discord.net.number_at(d, "ssrc") ?? 0).to_u32()
+    let port = (blood_discord.net.number_at(d, "port") ?? 0).to_u16()
+    s.server = .Some((blood_discord.net.text_at(d, "ip"), port))
+}
+
+/// Handles one text message from the voice server.
+pub fn Session.on_text(mut s: Session, message: str, now: u64) needs { DaveLib } {
+    let v = std.json.Value.parse(message) catch {
+        std.json.Bad { .. } => {
+            s.end("The voice server sent something unreadable.", false)
+            return
+        }
+    }
+    if blood_discord.net.number_at(v, "seq") is .Some(n) { s.seq_ack = n.to_i64() }
+    let .Some(d) = v.get_view("d") else { return }
+    let transition = blood_discord.net.number_at(d, "transition_id") ?? 0
+    match blood_discord.net.number_at(v, "op") ?? 99 {
+        2 => s.on_ready(d)
+        4 => s.on_description(d)
+        5 => {
+            let ssrc = (blood_discord.net.number_at(d, "ssrc") ?? 0).to_u32()
+            let user = blood_discord.net.id_at(d, "user_id")
+            if user != 0 {
+                s.people.insert(ssrc, user)
+                s.welcome(user)
+            }
+        }
+        6 => s.unanswered = false
+        8 => {
+            s.beat_ns = (blood_discord.net.number_at(d, "heartbeat_interval") ?? 13750) * 1_000_000
+            s.next_beat = now + s.beat_ns / 2
+        }
+        11 => if d.get_view("user_ids") is .Some(ids) {
+            for i in 0..ids.len() {
+                if ids.at_view(i) is .Some(id) {
+                    s.welcome(std.num.parse_u64(id.as_str() ?? "") ?? 0)
+                }
+            }
+        }
+        13 => {
+            let user = blood_discord.net.id_at(d, "user_id")
+            DaveLib.remove_user(s.dave, user)
+            s.others.retain { x => x != user }
+            s.gone.push(user)
+        }
+        21 => {
+            let version = blood_discord.net.number_at(d, "protocol_version") ?? 0
+            if version == 0 {
+                s.end("This call would lose its end-to-end encryption, so we left.", true)
+            } else {
+                s.prepared(transition, version)
+            }
+        }
+        22 => if s.waiting.remove(transition) is .Some(_) { s.activate() }
+        24 => if blood_discord.net.number_at(d, "epoch") is .Some(1) {
+            s.start_group(blood_discord.net.number_at(d, "protocol_version") ?? 0)
+        }
+        _ => {}
+    }
+}
+
+/// Handles one binary message. All of them are about encryption keys.
+pub fn Session.on_binary(mut s: Session, message: [u8]) needs { DaveLib } {
+    if message.len() < 3 { return }
+    s.seq_ack = read_u16(message, 0).to_i64()
+    let body = message[3..message.len()]
+    match message[2] {
+        25 => DaveLib.external_sender(s.dave, body)
+        27 => {
+            let out: Vec<u8> = Vec.filled(65536, 0u8)
+            let n = DaveLib.proposals(s.dave, body, mut out.items.slice_mut(0, 65536))
+            if n > 0 { s.outbox.push(binary(28, out.view_of()[0..n.to_u64()])) }
+        }
+        29 => if body.len() > 2 {
+            let result = DaveLib.commit(s.dave, body[2..body.len()])
+            s.joined(result, read_u16(body, 0).to_u64())
+        }
+        30 => if body.len() > 2 {
+            let result = DaveLib.welcome(s.dave, body[2..body.len()])
+            s.joined(result, read_u16(body, 0).to_u64())
+        }
+        _ => {}
+    }
+}
+
+/// Encrypts one 20 ms piece of Opus sound, twice: end to end, then for the way to the server.
+/// Returns nothing while we have no key, so no readable sound ever leaves.
+pub fn Session.pack(mut s: Session, opus: [u8]) -> Option<Vec<u8>> needs { DaveLib, crypto.Crypto } {
+    // The clock of the stream runs on, even if we can't send.
+    let stamp = s.timestamp
+    s.skip()
+    if !s.can_send || s.key.len() != 32 { return .None }
+    if s.packet_counter == std.u32.MAX {
+        s.end("The call needs a new key.", false)
+        return .None
+    }
+    let secret: Vec<u8> = Vec.filled(opus.len() + 256, 0u8)
+    let cap = secret.len()
+    let n = DaveLib.encrypt(s.dave, s.ssrc, opus, mut secret.items.slice_mut(0, cap))
+    if n <= 0 { return .None }
+    let packet: Option<Vec<u8>> = try seal_packet(s.cipher, s.key, s.packet_counter, s.sequence, stamp, s.ssrc, secret.view_of()[0..n.to_u64()])
+    s.packet_counter += 1
+    s.sequence = (s.sequence.to_u32() + 1).to_u16()
+    if packet is .Some(_) { s.counters.sent += 1 }
+    packet
+}
+
+/// Lets 20 ms pass without sending anything.
+pub fn Session.skip(mut s: Session) {
+    s.timestamp = (s.timestamp.to_u64() + FRAME_SAMPLES).to_u32()
+}
+
+/// Sound from one person, ready for the Opus decoder.
+pub struct Heard { pub ssrc: u32, pub user: u64, pub sequence: u16, pub opus: Vec<u8> }
+
+/// Whether this is end-to-end encrypted: then it ends with DAVE's marker.
+priv fn has_marker(b: [u8]) -> bool { b.len() >= 2 && b[b.len() - 1] == 0xFA && b[b.len() - 2] == 0xFA }
+
+/// Removes the end-to-end encryption from one packet.
+priv fn Session.decrypt(mut s: Session, p: Packet, user: u64) -> Option<Heard> needs { DaveLib } {
+    let opus: Vec<u8> = Vec.filled(p.payload.len() + 64, 0u8)
+    let cap = opus.len()
+    let n = DaveLib.decrypt(s.dave, user, p.payload, mut opus.items.slice_mut(0, cap))
+    if n <= 0 {
+        if !has_marker(p.payload) { s.counters.unprotected += 1 }
+        else if s.grouped { s.counters.undecrypted += 1 }
+        else { s.counters.before_group += 1 }
+        s.counters.last_problem = n
+        return .None
+    }
+    opus.truncate(n.to_u64())
+    .Some(Heard { ssrc: p.ssrc, user, sequence: p.sequence, opus })
+}
+
+/// Opens a packet from the voice server. Returns nothing if it isn't sound we can use now.
+pub fn Session.unpack(mut s: Session, packet: [u8]) -> Option<Heard> needs { DaveLib, crypto.Crypto } {
+    if s.key.len() != 32 { return .None }
+    let p = open_packet(s.cipher, s.key, packet) catch {
+        BadPacket.NotVoice | BadPacket.TooShort => return .None
+        BadPacket.CannotOpen => {
+            s.counters.unopened += 1
+            return .None
+        }
+    }
+    s.counters.received += 1
+    if s.people.get_cloned(p.ssrc) is .Some(user) { return s.decrypt(p, user) }
+    // Often the first word arrives a moment before the message that says who is speaking.
+    s.counters.early += 1
+    if s.held.len() < MAX_HELD { s.held.push(p) }
+    .None
+}
+
+/// Returns kept sound from people who are known by now.
+pub fn Session.release_held(mut s: Session) -> Vec<Heard> needs { DaveLib } {
+    let result: Vec<Heard> = []
+    if s.held.len() == 0 { return result }
+    for p in std.mem.take(mut s.held) {
+        if s.people.get_cloned(p.ssrc) is .Some(user) {
+            if s.decrypt(p, user) is .Some(heard) { result.push(heard) }
+        } else {
+            s.held.push(Packet { sequence: p.sequence, timestamp: p.timestamp, ssrc: p.ssrc, payload: p.payload.clone() })
+        }
+    }
+    result
+}
+
+/// Keeps the way through the router open while we send no sound. The server sends it back.
+pub fn keep_alive(number: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(8)
+    b.push_u32_be(number)
+    b.push_u32_be(0)
+    std.bytes.Bytes.into_vec(move b)
+}

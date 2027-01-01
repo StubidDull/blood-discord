@@ -1,0 +1,187 @@
+/// The format of voice packets: a 12-byte RTP header, encrypted sound, and a 4-byte counter.
+///
+/// Discord has two encryptions for the way to its server. AES is preferred. XChaCha20 is for
+/// servers without AES; it comes from Blood's own library, because AWS-LC's package for Blood does
+/// not offer it. Inside either one, the sound is also encrypted end to end by libdave.
+namespace blood_discord.voice
+
+@derive(Copy, Eq, Show) pub enum Cipher { Aes, XChaCha }
+
+pub const AES_MODE: str = "aead_aes256_gcm_rtpsize"
+pub const XCHACHA_MODE: str = "aead_xchacha20_poly1305_rtpsize"
+
+/// Discord's name for the encryption.
+pub fn Cipher.mode(c: Cipher) -> str { match c { .Aes => AES_MODE, .XChaCha => XCHACHA_MODE } }
+/// Sound is sent in pieces of 20 ms: 960 samples per channel at 48 kHz.
+pub const FRAME_SAMPLES: u64 = 960
+/// Left and right together.
+pub const FRAME_VALUES: u64 = 1920
+/// Opus' own way of saying "nothing to hear".
+pub const SILENCE: [u8; 3] = [0xF8, 0xFF, 0xFE]
+priv const PAYLOAD_OPUS: u8 = 120
+priv const TAG_BYTES: u64 = 16
+
+/// A received packet after the outer encryption is removed. `payload` is still encrypted by DAVE.
+pub struct Packet { pub sequence: u16, pub timestamp: u32, pub ssrc: u32, pub payload: Vec<u8> }
+
+@derive(Copy, Eq, Show) pub enum BadPacket {
+    /// Not a voice packet, for example a statistics packet. Safe to ignore.
+    NotVoice
+    TooShort
+    /// The key didn't fit, or the packet was changed on the way.
+    CannotOpen
+}
+
+pub fn read_u16(b: [u8], at: u64) -> u16 { (b[at].to_u16() << 8) | b[at + 1].to_u16() }
+
+pub fn read_u32(b: [u8], at: u64) -> u32 {
+    (read_u16(b, at).to_u32() << 16) | read_u16(b, at + 2).to_u32()
+}
+
+/// The 12-byte nonce: the packet counter, then zeros.
+priv fn nonce_from(counter: u32) -> [u8; 12] {
+    let n: [u8; 12] = [0; 12]
+    n[0] = (counter >> 24).to_u8()
+    n[1] = (counter >> 16).to_u8()
+    n[2] = (counter >> 8).to_u8()
+    n[3] = counter.to_u8()
+    n
+}
+
+priv fn little(b: [u8], word: u64) -> u32 {
+    let at = word * 4
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+/// The first step of XChaCha20 (HChaCha20): a key of its own for every 16-byte nonce.
+/// It is ChaCha20's block without the final addition of the starting values, so we take a normal
+/// block and subtract them again. https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha
+pub fn hchacha20(key: [u8; 32], nonce: [u8; 16]) -> [u8; 32] {
+    let rest: [u8; 12] = [0; 12]
+    for i in 0..12u64 { rest[i] = nonce[i + 4] }
+    let block: [u8; 64] = [0; 64]
+    std.crypto.chacha20_block(key, little(nonce, 0), rest, mut block)
+    let first: [u32; 4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+    let out: [u8; 32] = [0; 32]
+    for i in 0..8u64 {
+        let word = if i < 4 { little(block, i) } else { little(block, i + 8) }
+        let start = if i < 4 { first[i] } else { little(nonce, i - 4) }
+        let x = (word.to_u64() + 0x1_0000_0000 - start.to_u64()) & 0xFFFF_FFFF
+        for k in 0..4u64 { out[i * 4 + k] = ((x >> (k * 8)) & 0xFF).to_u8() }
+    }
+    out
+}
+
+/// The key for the packet with this nonce. What is left of XChaCha20's long nonce is zero here,
+/// so the rest is ordinary ChaCha20-Poly1305 with a zero nonce.
+priv fn packet_key(key: [u8], nonce: [u8; 12]) -> [u8; 32] fails { crypto.Error } {
+    if key.len() != 32 { fail crypto.Error.InvalidKeyLength }
+    let whole: [u8; 32] = [0; 32]
+    for i in 0..32u64 { whole[i] = key[i] }
+    let long: [u8; 16] = [0; 16]
+    for i in 0..4u64 { long[i] = nonce[i] }
+    hchacha20(whole, long)
+}
+
+priv const ZERO_NONCE: [u8; 12] = [0; 12]
+
+/// Encrypts `plain` and appends it to `out`.
+priv fn seal(c: Cipher, key: [u8], nonce: [u8; 12], header: [u8], plain: [u8], mut out: Vec<u8>)
+    needs { crypto.Crypto } fails { crypto.Error } {
+    match c {
+        .Aes => crypto.Crypto.aes_gcm_seal_into(key, nonce, header, plain, mut out)?
+        .XChaCha => {
+            let sealed = std.bytes.Bytes.new()
+            std.crypto.chacha20_poly1305_seal(packet_key(key, nonce)?, ZERO_NONCE, header, plain, mut sealed) catch {
+                _ => fail crypto.Error.InputTooLong
+            }
+            for x in sealed.view_of() { out.push(x) }
+        }
+    }
+}
+
+/// Decrypts `sealed`, if the key is right and nothing was changed.
+priv fn open_sealed(c: Cipher, key: [u8], nonce: [u8; 12], header: [u8], sealed: [u8]) -> Vec<u8>
+    needs { crypto.Crypto } fails { BadPacket } {
+    match c {
+        .Aes => {
+            let plain: Vec<u8> = []
+            crypto.Crypto.aes_gcm_open_into(key, nonce, header, sealed, mut plain) catch {
+                _ => fail BadPacket.CannotOpen
+            }
+            plain
+        }
+        .XChaCha => {
+            let mine = packet_key(key, nonce) catch { _ => fail BadPacket.CannotOpen }
+            let plain = std.bytes.Bytes.new()
+            std.crypto.chacha20_poly1305_open(mine, ZERO_NONCE, header, sealed, mut plain) catch {
+                _ => fail BadPacket.CannotOpen
+            }
+            std.bytes.Bytes.into_vec(move plain)
+        }
+    }
+}
+
+/// Builds one encrypted voice packet. Never use the same `counter` twice with one key.
+pub fn seal_packet(c: Cipher, key: [u8], counter: u32, sequence: u16, timestamp: u32, ssrc: u32, payload: [u8]) -> Vec<u8>
+    needs { crypto.Crypto } fails { crypto.Error } {
+    let header = std.bytes.Bytes.with_capacity(12)
+    header.push_byte(0x80)
+    header.push_byte(PAYLOAD_OPUS)
+    header.push_u16_be(sequence)
+    header.push_u32_be(timestamp)
+    header.push_u32_be(ssrc)
+    let nonce = nonce_from(counter)
+    let out = header.view_of().to_vec()
+    seal(c, key, nonce, header.view_of(), payload, mut out)?
+    for i in 0..4u64 { out.push(nonce[i]) }
+    out
+}
+
+/// Checks and opens one voice packet from Discord.
+pub fn open_packet(c: Cipher, key: [u8], packet: [u8]) -> Packet needs { crypto.Crypto } fails { BadPacket } {
+    let n = packet.len()
+    if n < 2 { fail .TooShort }
+    if packet[0] >> 6 != 2 || packet[1] & 0x7F != PAYLOAD_OPUS { fail .NotVoice }
+    let extended = packet[0] & 0x10 != 0
+    let padded = packet[0] & 0x20 != 0
+    let base = 12 + (packet[0] & 0x0F).to_u64() * 4
+    let header = if extended { base + 4 } else { base }
+    if n < header + TAG_BYTES + 4 { fail .TooShort }
+    // The size of the extension is readable, but its content is encrypted with the sound.
+    let skip = if extended { read_u16(packet, base + 2).to_u64() * 4 } else { 0 }
+    let nonce = nonce_from(read_u32(packet, n - 4))
+    let plain = open_sealed(c, key, nonce, packet[0..header], packet[header..n - 4])?
+    let end = plain.len()
+    if padded && end > 0 {
+        let pad = plain[end - 1].to_u64()
+        if pad > end { fail .TooShort }
+        end -= pad
+    }
+    if skip > end { fail .TooShort }
+    Packet {
+        sequence: read_u16(packet, 2)
+        timestamp: read_u32(packet, 4)
+        ssrc: read_u32(packet, 8)
+        payload: plain.slice(skip, end)
+    }
+}
+
+/// The question "what is my public address?", asked over the voice connection.
+pub fn discovery_request(ssrc: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(74)
+    b.push_u16_be(1)
+    b.push_u16_be(70)
+    b.push_u32_be(ssrc)
+    while b.len() < 74 { b.push_byte(0) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Our public address and port, as the voice server sees them.
+pub fn read_discovery(answer: [u8]) -> Option<(str, u16)> {
+    if answer.len() < 74 || read_u16(answer, 0) != 2 { return .None }
+    let end: u64 = 8
+    while end < 72 && answer[end] != 0 { end += 1 }
+    let address: Option<str> = try std.text.from_utf8_slice(answer[8..end])
+    if address is .Some(a) { .Some((a.clone(), read_u16(answer, 72))) } else { .None }
+}

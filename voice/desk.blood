@@ -1,0 +1,164 @@
+/// Decides what should happen with a call: who wants what, where Discord says we are, and when to
+/// start over. Like `Session`, it never touches the network or the sound, so tests can play both.
+namespace blood_discord.voice
+
+/// How often we try in a row before giving up.
+pub const MOST_TRIES: u64 = 6
+
+/// Everything needed to open the voice connection.
+pub struct Pass { pub seat: blood_discord.net.Seat, pub session_id: str, pub ticket: blood_discord.net.VoiceTicket }
+
+pub struct Desk {
+    pub me: u64 = 0
+    /// Whether the main connection stands.
+    pub online: bool = false
+    /// Where the user wants to be.
+    pub wanted: Option<blood_discord.net.Seat> = .None
+    pub muted: bool = false
+    pub deaf: bool = false
+    /// The chosen devices, "" for the system's choice.
+    pub mic: str = ""
+    pub speaker: str = ""
+    /// Set when the devices changed. Whoever opens them sets this back.
+    pub new_devices: bool = false
+    /// Set when the window wants the list of devices.
+    pub list_wanted: bool = false
+    /// Set when the current connection no longer fits what is wanted.
+    pub restart: bool = false
+    /// Set when somebody else took us out of the channel.
+    pub removed: bool = false
+    /// What to tell Discord. Whoever sends it empties it.
+    pub moves: Vec<blood_discord.net.Move> = []
+    /// The server where Discord has us in a voice channel, or 0.
+    priv seated: u64 = 0
+    /// Our channel there, as last confirmed by Discord.
+    priv here: u64 = 0
+    /// True while we wait for Discord's answer. News about our old place mean nothing then.
+    priv asked: bool = false
+    priv session_id: str = ""
+    priv ticket: Option<blood_discord.net.VoiceTicket> = .None
+}
+
+/// Whether the microphone should be off. Who hears nothing should not be heard either.
+pub fn Desk.silent(d: Desk) -> bool { d.muted || d.deaf }
+
+/// Tells Discord that we are in no channel.
+pub fn Desk.leave(mut d: Desk) {
+    if d.seated != 0 { d.moves.push(blood_discord.net.Move { guild: d.seated, channel: 0, muted: d.silent(), deaf: d.deaf }) }
+    d.seated = 0
+    d.here = 0
+    d.ticket = .None
+}
+
+/// Repeats where we are, so that others see whether we are muted.
+priv fn Desk.update(mut d: Desk) {
+    let .Some(w) = d.wanted else { return }
+    if d.seated == w.guild { d.moves.push(blood_discord.net.Move { guild: w.guild, channel: w.channel, muted: d.silent(), deaf: d.deaf }) }
+}
+
+/// Where Discord says we are.
+priv fn Desk.placed(mut d: Desk, guild: u64, channel: u64, session_id: str) {
+    let .Some(w) = d.wanted else { return }
+    if guild != w.guild { return }
+    if channel == w.channel {
+        d.here = channel
+        d.session_id = session_id.clone()
+        return
+    }
+    if d.asked { return }
+    if channel == 0 {
+        d.wanted = .None
+        d.removed = true
+        d.seated = 0
+        d.here = 0
+    } else {
+        // A moderator moved us. We follow.
+        d.wanted = .Some(blood_discord.net.Seat { user: w.user, guild, channel })
+        d.restart = true
+    }
+}
+
+pub fn Desk.take(mut d: Desk, move order: blood_discord.net.Order) {
+    match order {
+        .Join { guild, channel } => {
+            if d.wanted is .Some(w) && w.guild == guild && w.channel == channel { return }
+            d.wanted = .Some(blood_discord.net.Seat { user: 0, guild, channel })
+            d.removed = false
+            d.restart = true
+        }
+        .Leave => {
+            d.wanted = .None
+            d.removed = false
+            d.leave()
+        }
+        .Mute(on) => {
+            d.muted = on
+            d.update()
+        }
+        .Deafen(on) => {
+            d.deaf = on
+            d.update()
+        }
+        .Use { mic, speaker } => {
+            d.mic = mic
+            d.speaker = speaker
+            d.new_devices = true
+        }
+        .ListDevices => d.list_wanted = true
+        .Online { me } => {
+            d.me = me
+            d.online = true
+            // A new login is a new visitor for Discord. Our old place belongs to the old one.
+            d.restart = true
+        }
+        .Offline => d.online = false
+        .Own { guild, channel, session_id } => d.placed(guild, channel, session_id)
+        .Ticket { guild, ticket } => if d.wanted is .Some(w) && w.guild == guild { d.ticket = .Some(ticket) }
+    }
+}
+
+/// Whether we could connect at once, because Discord has sent everything already.
+pub fn Desk.can_connect(d: Desk) -> bool {
+    let .Some(w) = d.wanted else { return false }
+    !d.restart && d.here == w.channel && d.ticket is .Some(_)
+}
+
+/// Asks Discord for a place in the wanted channel.
+pub fn Desk.ask(mut d: Desk) {
+    let .Some(w) = d.wanted else { return }
+    // Discord only hands out a new ticket if we really arrive.
+    d.leave()
+    d.asked = true
+    d.restart = false
+    d.session_id = ""
+    d.seated = w.guild
+    d.update()
+}
+
+/// Hands out what is needed to connect. Each ticket is used once.
+pub fn Desk.pass(mut d: Desk) -> Option<Pass> {
+    if !d.can_connect() { return .None }
+    let .Some(w) = d.wanted else { return .None }
+    let .Some(ticket) = std.mem.take(mut d.ticket) else { return .None }
+    d.asked = false
+    .Some(Pass { seat: blood_discord.net.Seat { user: d.me, guild: w.guild, channel: w.channel }, session_id: d.session_id.clone(), ticket })
+}
+
+/// How long to wait before the next try, in seconds. `tries` counts the failures so far.
+pub fn call_wait(tries: u64) -> u64 { if tries >= 4 { 30 } else { 2 << tries } }
+
+/// Why the voice server closed the connection, and whether trying again can help.
+/// https://docs.discord.com/developers/topics/opcodes-and-status-codes
+pub fn closed_by_voice(code: u16, reason: str) -> blood_discord.net.Stop {
+    let why = match code {
+        0 => "The voice connection was lost."
+        4014 => "Discord ended the voice connection."
+        4015 => "The voice server crashed."
+        4017 => "This call needs a newer encryption than this app has."
+        4021 => "Discord asks us to slow down. Please wait a moment before joining again."
+        4022 => "The call was ended."
+        _ => "The voice server closed the connection (code $code $reason)."
+    }
+    let final = code == 4012 || code == 4016 || code == 4017 || (code >= 4020 && code <= 4022)
+    blood_discord.net.Stop { why, retry: !final }
+}

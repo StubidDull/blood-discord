@@ -1,0 +1,29 @@
+/// Desktop notifications, through `notify-send`, which is part of Fedora. Blood has none on Linux.
+namespace blood_discord
+
+/// Notifications may hold simple HTML. This keeps what people write from being read as such.
+pub fn plain(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// Several notifications at once become one, so that a busy channel does not flood the screen.
+pub fn together(list: Vec<Notice>) -> Option<Notice> {
+    if list.len() == 0 { return .None }
+    let last = list[list.len() - 1].clone()
+    if list.len() > 1 { last.text.push("\n(and ${list.len() - 1} more)") }
+    .Some(last)
+}
+
+/// Shows notifications until the app closes.
+pub fn notify(notices: std.sync.Channel<Notice>) needs { std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let list: Vec<Notice> = [notices.recv() catch { std.sync.ChannelClosed { .. } => return }]
+        while notices.try_recv() is .Ok(more) { list.push(more) }
+        let .Some(n) = together(list) else { continue }
+        let cmd = std.sys.command("notify-send")
+        cmd.args = ["--app-name=Blood Discord", "--category=im.received", "--", n.title, plain(n.text)]
+        // Without notifications the app still works, so a failure is no reason to stop.
+        let _ = std.sys.Process.run(cmd) catch {
+            std.sys.IoError { .. } | std.sys.Nonzero { .. } => continue
+        }
+        std.tasks.sleep(std.time.seconds(1)) catch { std.tasks.Cancelled { .. } => return }
+    }
+}

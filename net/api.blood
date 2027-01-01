@@ -1,0 +1,154 @@
+/// Requests to Discord besides the main connection: older messages, sending, and pictures.
+namespace blood_discord.net
+
+/// Something the window wants from Discord.
+pub enum Ask {
+    /// The newest messages of a channel, or those before message `before` if it is not 0.
+    History { channel: u64, before: u64 }
+    Send { channel: u64, text: str, tag: str }
+}
+
+priv const API: str = "https://discord.com/api/v10"
+/// Discord asks for this form. It holds nothing personal.
+priv const AGENT: str = "DiscordBot (blood_discord, 0.1)"
+/// How many messages we ask for at once.
+pub const PAGE: u64 = 50
+/// We wait this long at most when Discord says "slow down". Anything longer is an error.
+priv const PATIENCE: f64 = 60.0
+priv const PICTURE_BYTES: u64 = 20 * 1024 * 1024
+
+/// Explains an answer that is not a success.
+pub fn refusal(status: u16, body: str) -> str {
+    if body.contains("captcha") { return "Discord asks for a captcha. Please stop and use the official app." }
+    match status {
+        400 => "Discord did not accept this."
+        401 => "Discord no longer accepts the login."
+        403 => "This account isn't allowed to do that here."
+        404 => "This channel doesn't exist any more."
+        429 => "Discord asks us to slow down. Please try again later."
+        _ => if status >= 500 { "Discord has a problem right now (error $status)." } else { "Discord answered with error $status." }
+    }
+}
+
+priv fn header_number(r: http.ClientResponse, name: str) -> Option<f64> {
+    if r.header(name) is .Some(text) { try std.num.parse_f64(text) } else { .None }
+}
+
+priv fn pause(seconds: f64) needs { std.tasks.Tasks } fails { Stop } {
+    std.tasks.sleep(std.time.millis((seconds * 1000.0).to_i64() + 50)) catch {
+        std.tasks.Cancelled { .. } => fail Stop { why: "The app is closing." }
+    }
+}
+
+/// Sends `req` and returns the answer. Waits when Discord asks for it, and never repeats a request
+/// for any other reason.
+pub fn call(token: std.Redacted<str>, move plain: http.ClientRequest) -> std.json.Value
+    needs { http.Client, std.tasks.Tasks } fails { Stop } {
+    let req = try {
+        plain.with_header("Authorization", "Bot ${token.expose()}")?.with_header("User-Agent", AGENT)?
+    } catch {
+        _ => fail Stop { why: "The stored token has characters it can't have." }
+    }
+    for turn in 0..3u64 {
+        let r = http.Client.execute(req) catch {
+            _ => fail Stop { why: "Could not reach Discord." }
+        }
+        let body = r.text() ?? ""
+        if r.status == 429 {
+            let wait = header_number(r, "Retry-After") ?? PATIENCE
+            if wait >= PATIENCE || turn == 2 { fail Stop { why: refusal(429, "") } }
+            pause(wait)?
+            continue
+        }
+        // The last request we may make for now: wait until Discord allows more.
+        if (header_number(r, "X-RateLimit-Remaining") ?? 1.0) < 1.0 {
+            let wait = header_number(r, "X-RateLimit-Reset-After") ?? 1.0
+            if wait < PATIENCE { pause(wait)? }
+        }
+        if r.status < 200 || r.status > 299 { fail Stop { why: refusal(r.status, body) } }
+        return std.json.Value.parse(body) catch {
+            std.json.Bad { .. } => fail Stop { why: "Discord sent something unreadable." }
+        }
+    }
+    fail Stop { why: refusal(429, "") }
+}
+
+priv fn history(token: std.Redacted<str>, me: u64, channel: u64, before: u64) -> Vec<Message>
+    needs { http.Client, std.tasks.Tasks, std.sys.Clock } fails { Stop } {
+    let older = if before == 0 { "" } else { "&before=$before" }
+    let v = call(token, http.ClientRequest.get("$API/channels/$channel/messages?limit=$PAGE$older"))?
+    let out: Vec<Message> = []
+    // Discord sends the newest first. We show the newest last.
+    for i in 0..v.len() {
+        if v.at_view(v.len() - 1 - i) is .Some(x) { out.push(read_message(x, me)) }
+    }
+    out
+}
+
+/// The body for a new message. The tag lets us recognize our own message when it comes back, and
+/// keeps Discord from posting it twice.
+pub fn message_body(text: str, tag: str) -> str {
+    "{\"content\":${quoted(text)},\"nonce\":${quoted(tag)},\"enforce_nonce\":true}"
+}
+
+priv fn send_message(token: std.Redacted<str>, me: u64, channel: u64, text: str, tag: str) -> Message
+    needs { http.Client, std.tasks.Tasks, std.sys.Clock } fails { Stop } {
+    let req = http.ClientRequest.post("$API/channels/$channel/messages").with_json_body(message_body(text, tag))
+    read_message(call(token, req)?, me)
+}
+
+/// Works through the window's requests one after the other until the app closes.
+pub fn serve(asks: std.sync.Channel<Ask>, news: std.sync.Channel<News>)
+    needs { http.Client, std.tasks.Tasks, std.sys.Clock, std.sys.Process } {
+    loop {
+        let ask = asks.recv() catch {
+            std.sync.ChannelClosed { .. } => return
+        }
+        let result: std.Result<News, Stop> = try {
+            let token = load_bot_token()?
+            match ask {
+                .History { channel, before } => News.History { channel, before, messages: history(token, 0, channel, before)? }
+                .Send { channel, text, tag } => News.Sent { message: send_message(token, 0, channel, text, tag)?, tag: tag.clone() }
+            }
+        }
+        match result {
+            .Ok(item) => tell(news, item)
+            .Err(stop) => match ask {
+                .History { channel, .. } => tell(news, News.NoHistory { channel, why: stop.why.clone() })
+                .Send { tag, .. } => tell(news, News.NotSent { tag: tag.clone(), why: stop.why.clone() })
+            }
+        }
+    }
+}
+
+/// Pictures come only from Discord's own servers, so that nobody else learns who looks at them.
+pub fn from_discord(url: str) -> bool {
+    url.starts_with("https://cdn.discordapp.com/") || url.starts_with("https://media.discordapp.net/")
+}
+
+priv fn load_picture(url: str) -> image.Image needs { http.Client } fails { Stop } {
+    if !from_discord(url) { fail Stop { why: "not from Discord" } }
+    let req = http.ClientRequest.get(url)
+    req.max_response_bytes = PICTURE_BYTES
+    let r = http.Client.execute(req) catch {
+        _ => fail Stop { why: "could not load" }
+    }
+    if !r.is_ok() { fail Stop { why: "could not load" } }
+    image.decode(r.bytes(), image.Caps { max_pixels: 16_000_000, ..image.Caps.default() }) catch {
+        _ => fail Stop { why: "unknown format" }
+    }
+}
+
+/// Loads pictures one after the other until the app closes.
+pub fn serve_pictures(urls: std.sync.Channel<str>, news: std.sync.Channel<News>) needs { http.Client } {
+    loop {
+        let url = urls.recv() catch {
+            std.sync.ChannelClosed { .. } => return
+        }
+        let loaded = try load_picture(url)
+        match loaded {
+            .Ok(x) => tell(news, News.Picture { url, w: x.w.to_u64(), h: x.h.to_u64(), rgba: x.pixels })
+            .Err(_) => tell(news, News.NoPicture(url))
+        }
+    }
+}
