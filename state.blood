@@ -27,6 +27,12 @@ pub enum Msg {
     Sound
     Mic(str)
     Speaker(str)
+    /// The login page: take the token from the clipboard, use it, or use the bot.
+    Paste
+    Pasted(Option<std.Redacted<str>>)
+    LogIn
+    UseBot
+    LogOut
     News(blood_discord.net.News)
 }
 
@@ -62,8 +68,24 @@ pub struct State {
     pub status: blood_discord.net.Status = blood_discord.net.Status.Connecting
     pub me: u64 = 0
     pub name: str = ""
+    /// Whether we are logged in as a bot.
+    pub bot: bool = false
+    /// Whether the login page is open, and what went wrong before, or "".
+    pub page: bool = false
+    pub why: str = ""
+    /// A token that was pasted but not used yet.
+    pub secret: Option<std.Redacted<str>> = .None
+    /// Whether the last thing pasted was no token.
+    pub no_token: bool = false
+    pub trying: bool = false
+    /// Set when the page needs the clipboard. `main.blood` reads it.
+    pub wants_paste: bool = false
+    /// For the main connection.
+    pub entries: Vec<blood_discord.net.Entry> = []
     pub servers: Vec<blood_discord.net.Server> = []
-    pub dms: Vec<Dm> = []
+    pub dms: Vec<blood_discord.net.Chat> = []
+    /// People this account has blocked.
+    pub blocked: Vec<u64> = []
     pub place: Place = Place.Dms
     /// The open channel or conversation. 0 means none.
     pub picked: u64 = 0
@@ -82,6 +104,10 @@ pub struct State {
     pub pictures: Map<str, Pic> = Map.new()
     /// Channels with messages we have not seen.
     pub unread: Vec<u64> = []
+    /// Channels whose newest messages Discord should count as read once the user has seen them.
+    pub owed: Vec<u64> = []
+    /// Seen, but Discord doesn't know yet: channel and message.
+    pub seen: Vec<(u64, u64)> = []
     /// Whether the user is looking at the window.
     pub focused: bool = true
     /// Set to scroll to the newest message.
@@ -116,14 +142,18 @@ pub fn State.server(s: State) -> Option<blood_discord.net.Server> {
 /// The open channel, if one is open.
 pub fn State.channel(s: State) -> Option<blood_discord.net.Channel> {
     let .Some(server) = s.server() else { return .None }
+    channel_of(server, s.picked)
+}
+
+priv fn channel_of(server: blood_discord.net.Server, id: u64) -> Option<blood_discord.net.Channel> {
     for c in server.categories {
-        if c.channels.find({ x => x.id == s.picked }) is .Some(found) { return .Some(found) }
+        if c.channels.find({ x => x.id == id }) is .Some(found) { return .Some(found) }
     }
     .None
 }
 
 /// The open conversation, if one is open.
-pub fn State.dm(s: State) -> Option<Dm> {
+pub fn State.dm(s: State) -> Option<blood_discord.net.Chat> {
     if s.place == Place.Dms { s.dms.find { x => x.id == s.picked } } else { .None }
 }
 
@@ -131,12 +161,12 @@ pub fn has_text(kind: blood_discord.net.ChannelKind) -> bool { kind == .Text || 
 
 /// Whether the open channel has messages we can show.
 pub fn State.can_read(s: State) -> bool {
-    if s.dm() is .Some(d) { return !d.example }
+    if s.dm() is .Some(d) { return true }
     if s.channel() is .Some(c) { has_text(c.kind) } else { false }
 }
 
 pub fn State.can_write(s: State) -> bool {
-    if s.dm() is .Some(d) { return !d.example }
+    if s.dm() is .Some(d) { return true }
     if s.channel() is .Some(c) { has_text(c.kind) && c.can_send } else { false }
 }
 
@@ -200,6 +230,29 @@ priv fn State.load(mut s: State, channel: u64, before: u64) {
     s.asks.push(blood_discord.net.Ask.History { channel, before })
 }
 
+priv fn State.owe(mut s: State, channel: u64) {
+    // Bots have no read marks.
+    if !s.bot && !s.owed.contains(channel) { s.owed.push(channel) }
+}
+
+/// Notes what the user is looking at now as read.
+pub fn State.look(mut s: State) {
+    if !s.focused || s.page || !s.owed.contains(s.picked) { return }
+    let .Some(at) = s.log_at(s.picked) else { return }
+    let n = s.logs[at].messages.len()
+    if s.logs[at].loading || n == 0 { return }
+    let channel = s.picked
+    s.owed.retain { x => x != channel }
+    s.seen.retain { x => x.0 != channel }
+    s.seen.push((channel, s.logs[at].messages[n - 1].id))
+}
+
+/// Tells Discord what was read. Called only every few seconds, so that a busy channel doesn't cause
+/// a request for every message.
+pub fn State.settle(mut s: State) {
+    for x in std.mem.take(mut s.seen) { s.asks.push(blood_discord.net.Ask.Seen { channel: x.0, message: x.1 }) }
+}
+
 /// Opens a channel or conversation. What was typed stays with the channel it was typed in.
 priv fn State.enter(mut s: State, id: u64) {
     if s.picked == id { return }
@@ -207,6 +260,7 @@ priv fn State.enter(mut s: State, id: u64) {
     s.picked = id
     s.field = ui.TextField {}
     s.field.set(s.typed.lookup(id) ?? "")
+    if s.unread.contains(id) { s.owe(id) }
     s.unread.retain { x => x != id }
     s.to_end = true
     if s.can_read() && s.log_at(id) is .None { s.load(id, 0) }
@@ -251,20 +305,41 @@ priv fn State.channel_names(s: State) -> Vec<blood_discord.net.Named> {
     out
 }
 
+/// Covers what blocked people write.
+priv fn State.cover(s: State, mut m: blood_discord.net.Message) {
+    if !s.blocked.contains(m.author) { return }
+    m.text = "(A message from someone you blocked)"
+    m.answers = ""
+    m.pictures.clear()
+    m.files.clear()
+}
+
 /// A new message, from anyone and anywhere.
 priv fn State.receive(mut s: State, move m: blood_discord.net.Message) {
+    s.cover(mut m)
     let mine = m.author == s.me
     if mine && m.nonce.len() > 0 { s.sending.retain { d => d.tag != m.nonce } }
     if m.guild == 0 && !mine && s.dms.find({ d => d.id == m.channel }) is .None {
-        // The first real conversation takes the place of the examples.
-        s.dms.retain { d => !d.example }
-        s.dms.push(Dm { id: m.channel, name: m.name.clone(), people: 1 })
+        // Bots get no list of conversations. This is how they learn about one.
+        s.dms.push(blood_discord.net.Chat { id: m.channel, name: m.name.clone(), icon: m.avatar.clone(), last: m.id })
     }
     let looking = s.focused && s.picked == m.channel
-    if !mine && s.picked != m.channel && !s.unread.contains(m.channel) { s.unread.push(m.channel) }
-    let server = s.servers.find { x => x.id == m.guild }
-    let noisy = if server is .Some(x) { x.noisy } else { false }
-    if !mine && !looking && (m.guild == 0 || m.calls_me || noisy) {
+    let named = m.calls_me
+    let muted = false
+    let alerts = if m.guild == 0 { blood_discord.net.Alerts.All } else { blood_discord.net.Alerts.Mentions }
+    if s.dms.find({ d => d.id == m.channel }) is .Some(d) { muted = d.muted }
+    if s.servers.find({ x => x.id == m.guild }) is .Some(server) {
+        if server.no_everyone && m.calls_all { named = false }
+        if channel_of(server, m.channel) is .Some(c) {
+            muted = c.muted
+            alerts = c.alerts
+        }
+    }
+    let other = !mine && !s.blocked.contains(m.author)
+    if other && s.picked == m.channel { s.owe(m.channel) }
+    if other && s.picked != m.channel && (!muted || named) && !s.unread.contains(m.channel) { s.unread.push(m.channel) }
+    let worth = alerts == .All || (alerts == .Mentions && named)
+    if other && !looking && !muted && worth {
         let channel = s.channel_name(m.channel)
         let place = if channel.len() > 0 { " in #$channel" } else { "" }
         let text = if m.text.len() > 0 { blood_discord.net.snippet(m.text, 200) } else { "Sent a file." }
@@ -282,17 +357,39 @@ priv fn State.fill(mut s: State, channel: u64, before: u64, move list: Vec<blood
     let hole = before == 0 && full && have > 0 && s.logs[at].messages[have - 1].id < list[0].id
     if hole { s.logs[at].messages.clear() }
     if before != 0 || have == 0 || hole { s.logs[at].more = full }
-    for m in list { let _ = s.logs[at].put(m.clone()) }
+    for m in list {
+        let x = m.clone()
+        s.cover(mut x)
+        let _ = s.logs[at].put(x)
+    }
     s.logs[at].loading = false
+}
+
+/// Back to the login page. Nothing of the account stays.
+priv fn State.forget(mut s: State, why: str) {
+    let orders = std.mem.take(mut s.orders)
+    if s.call.state != .Idle { orders.push(blood_discord.net.Order.Leave) }
+    s = State {
+        page: true, why: why.clone(), seed: s.seed.clone(), sent: s.sent, focused: s.focused, orders
+        muted: s.muted, deaf: s.deaf, mics: s.mics.clone(), speakers: s.speakers.clone()
+        settings: s.settings.clone(), unsaved: s.unsaved, pictures: std.mem.replace(mut s.pictures, Map.new<str, Pic>())
+    }
 }
 
 /// Takes in news from the connection.
 pub fn State.learn(mut s: State, move news: blood_discord.net.News) {
     match news {
         .Status(x) => s.status = x
-        .Me { id, name } => {
+        .LoggedOut { why } => s.forget(why)
+        .NotKept => s.notices.push(Notice { title: "Blood Discord", text: "The login could not be stored in KWallet. You have to log in again next time." })
+        .Me { id, name, bot } => {
             s.me = id
             s.name = name
+            s.bot = bot
+            s.page = false
+            s.trying = false
+            s.why = ""
+            s.secret = .None
             // After a break we may have missed messages. The open channel is brought up to date,
             // the others are loaded again when they are opened.
             let open = s.picked
@@ -313,8 +410,24 @@ pub fn State.learn(mut s: State, move news: blood_discord.net.News) {
                 s.open(place)
             }
         }
+        .Chats(list) => {
+            s.dms = list
+            if s.place == Place.Dms && s.dm() is .None { s.enter(0) }
+        }
+        .Blocked(list) => s.blocked = list
+        .Unread(list) => {
+            s.unread = list
+            let open = s.picked
+            if s.unread.contains(open) { s.owe(open) }
+            s.unread.retain { x => x != open }
+        }
+        .Read { channel, unread } => {
+            s.unread.retain { x => x != channel }
+            if unread { s.unread.push(channel) } else { s.owed.retain({ x => x != channel }) }
+        }
         .Message(m) => s.receive(m)
         .Changed(m) => if s.log_at(m.channel) is .Some(at) {
+            s.cover(mut m)
             if s.logs[at].messages.find({ x => x.id == m.id }) is .Some(_) { let _ = s.logs[at].put(m.clone()) }
         }
         .Gone { channel, id } => if s.log_at(channel) is .Some(at) { s.logs[at].messages.retain({ x => x.id != id }) }
@@ -359,12 +472,17 @@ priv fn State.send(mut s: State) {
 
 /// The window can hold 1024 pictures. We stop before that.
 priv const MOST_PICTURES: u64 = 900
+/// How many conversations get a picture. The older ones show initials.
+priv const MOST_FACES: u64 = 50
 
 /// Pictures the window shows now but does not have yet. They count as "loading" from here on.
 pub fn State.missing(mut s: State) -> Vec<str> {
     let urls: Vec<str> = []
     for x in s.servers { urls.push(x.icon.clone()) }
     for p in s.people { urls.push(p.avatar.clone()) }
+    if s.place == Place.Dms {
+        for i in 0..std.num.min(s.dms.len(), MOST_FACES) { urls.push(s.dms[i].icon.clone()) }
+    }
     if s.log_at(s.picked) is .Some(at) {
         for m in s.logs[at].messages {
             urls.push(m.avatar.clone())
@@ -437,7 +555,26 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Mic(name) => s.choose(Settings { mic: name, speaker: s.settings.speaker.clone() })
         .Speaker(name) => s.choose(Settings { mic: s.settings.mic.clone(), speaker: name })
+        .Paste => s.wants_paste = true
+        .Pasted(token) => {
+            s.no_token = token is .None
+            s.secret = token
+        }
+        .LogIn => if s.secret is .Some(token) {
+            s.entries.push(blood_discord.net.Entry.User(token.clone()))
+            s.trying = true
+            s.why = ""
+            s.status = .Connecting
+        }
+        .UseBot => {
+            s.entries.push(blood_discord.net.Entry.Bot)
+            s.trying = true
+            s.why = ""
+            s.status = .Connecting
+        }
+        .LogOut => s.entries.push(blood_discord.net.Entry.Out)
         .News(x) => s.learn(x)
     }
+    s.look()
     if s.picked != before && s.can_write() { cmds.focus(field_id()) }
 }

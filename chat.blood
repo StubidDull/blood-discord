@@ -160,10 +160,6 @@ pub fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
             }
         }
         match s.status {
-            .Stopped { why } => {
-                notice(mut v, l, "Could not log in", why)
-                return
-            }
             // Messages we already have stay readable while the connection is gone.
             .Waiting { why, seconds } => if s.logs.len() == 0 {
                 notice(mut v, l, "No connection to Discord", "$why Trying again in $seconds seconds.")
@@ -184,8 +180,7 @@ pub fn conversation(s: State, l: Look, mut v: ui.View<Msg>) {
                 voice_room(s, l, c, mut v)
                 return
             }
-            let why = if dm is .Some(_) { "This conversation is only an example." }
-                else if channel is .Some(c) && c.kind == .Forum { "Forums are not built yet." }
+            let why = if channel is .Some(c) && c.kind == .Forum { "Forums are not built yet." }
                 else { "Stage channels are not built yet." }
             notice(mut v, l, name, why)
             return

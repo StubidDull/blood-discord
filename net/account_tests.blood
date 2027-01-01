@@ -1,0 +1,109 @@
+namespace blood_discord.net
+
+/// A user account (10) with two servers, a conversation and a group. ' stands for ".
+fn hello() -> str {
+    "{'session_id':'mine','user':{'id':'10','username':'spare','global_name':'Spare'},'guilds':[{'id':'20','name':'Home','owner_id':'99','default_message_notifications':0,'roles':[{'id':'20','permissions':'1024'},{'id':'70','permissions':'2048'}],'members':[{'user':{'id':'10'},'roles':['70']},{'nick':'Jo','user':{'id':'50','username':'jonas'}}],'voice_states':[{'user_id':'50','channel_id':'32'}],'channels':[{'id':'30','type':0,'name':'general','last_message_id':'900'},{'id':'31','type':0,'name':'loud','position':1,'last_message_id':'900'},{'id':'32','type':2,'name':'Talk'}]},{'id':'21','name':'Gone','unavailable':true},{'id':'22','name':'Other','owner_id':'10','channels':[{'id':'40','type':0,'name':'muted','last_message_id':'900'}]}],'private_channels':[{'id':'60','type':1,'last_message_id':'700','recipients':[{'id':'50','username':'jonas','global_name':'Jonas','avatar':'abc'}]},{'id':'61','type':3,'name':null,'last_message_id':'800','recipients':[{'id':'50','username':'jonas'},{'id':'51','username':'mara'}]}],'relationships':[{'id':'51','type':2},{'id':'50','type':1}],'read_state':[{'id':'30','last_message_id':'900'},{'id':'31','last_message_id':'850'},{'id':'40','last_message_id':'1'},{'id':'60','last_message_id':'699'},{'id':'61','last_message_id':'800'},{'id':'31','read_state_type':1,'last_message_id':'999'}],'user_guild_settings':[{'guild_id':'20','message_notifications':3,'suppress_everyone':true,'channel_overrides':[{'channel_id':'30','message_notifications':2,'muted':false}]},{'guild_id':'22','message_notifications':1,'muted':true,'channel_overrides':[]}],'user_settings':{'guild_folders':[{'guild_ids':['22']},{'guild_ids':['20']}]}}"
+}
+
+fn hand(mut g: Gateway, name: str, json: str) {
+    g.on_text("{\"op\":0,\"s\":1,\"t\":\"$name\",\"d\":${json.replace("'", "\"")}}", 0)
+}
+
+fn arrived(json: str) -> Gateway {
+    let g = Gateway.new(std.Redacted.new("abc"))
+    g.user = true
+    hand(mut g, "READY", json)
+    g
+}
+
+test "a user account gets everything at the login" {
+    let g = arrived(hello())
+    assert g.me == 10 && g.own_name == "Spare" && g.refused is .None && g.ended is .None
+    let servers = g.servers()
+    // In the account's own order, without the one that has an outage.
+    assert servers.len() == 2 && servers[0].name == "Other" && servers[1].name == "Home"
+    let list = servers[1].categories[0].channels
+    assert list.len() == 3 && list[0].can_send && list[0].alerts == .Nothing && list[1].alerts == .All && servers[1].no_everyone
+    assert servers[0].categories[0].channels[0].muted
+    assert g.people == [Person { user: 50, guild: 20, channel: 32, name: "Jo" }]
+    let chats = g.account.chats()
+    assert chats[0] == Chat { id: 61, name: "jonas, mara", people: 3, last: 800 }
+    assert chats[1] == Chat { id: 60, name: "Jonas", icon: "https://cdn.discordapp.com/avatars/50/abc.png?size=64", last: 700 }
+    assert g.account.blocked == [51]
+    // 30 and 61 were read, 40 is muted.
+    assert g.unread() == [60, 31]
+}
+
+test "the shorter form of the login data works too" {
+    let g = arrived("{'user':{'id':'10','username':'spare'},'users':[{'id':'50','username':'jonas'}],'guilds':[{'id':'20','properties':{'name':'Home','owner_id':'99','icon':'x'},'roles':[{'id':'20','permissions':'0'},{'id':'70','permissions':'1024'}],'channels':[{'id':'30','type':0,'name':'general'}]}],'merged_members':[[{'user_id':'10','roles':['70']}]],'private_channels':[{'id':'60','type':1,'recipient_ids':['50']}],'read_state':{'version':1,'entries':[{'id':'60','last_message_id':'1'}]},'user_guild_settings':{'entries':[{'guild_id':null,'channel_overrides':[{'channel_id':'60','muted':true}]}]}}")
+    let servers = g.servers()
+    assert servers.len() == 1 && servers[0].name == "Home" && servers[0].categories[0].channels.len() == 1
+    assert g.account.chats() == [Chat { id: 60, name: "jonas", muted: true }]
+}
+
+test "the login of a user account asks for no intents and names this app" {
+    let g = Gateway.new(std.Redacted.new("abc"))
+    g.user = true
+    g.on_text("{\"op\":10,\"d\":{\"heartbeat_interval\":1000}}", 0)
+    if g.outbox[0] is .Text(t) { assert !t.contains("intents") && t.contains("\"browser\":\"blood_discord\"") } else { assert false }
+}
+
+test "Discord can ask the user to confirm something first" {
+    let g = arrived("{'user':{'id':'10'},'required_action':'REQUIRE_VERIFIED_PHONE'}")
+    assert g.refused is .Some(_)
+}
+
+test "conversations follow what happens" {
+    let g = arrived(hello())
+    hand(mut g, "MESSAGE_CREATE", "{'id':'950','channel_id':'60','author':{'id':'50'}}")
+    assert g.account.chats()[0].id == 60 && g.mail.len() == 1
+    hand(mut g, "CHANNEL_CREATE", "{'id':'1000','type':1,'recipients':[{'id':'52','username':'zoe'}]}")
+    assert g.account.chats()[0].name == "zoe"
+    hand(mut g, "CHANNEL_DELETE", "{'id':'1000','type':1}")
+    hand(mut g, "CHANNEL_RECIPIENT_REMOVE", "{'channel_id':'61','user':{'id':'51'}}")
+    assert g.account.chats().len() == 2 && g.account.chats()[1].people == 2
+    hand(mut g, "RELATIONSHIP_REMOVE", "{'id':'51','type':2}")
+    hand(mut g, "RELATIONSHIP_ADD", "{'id':'50','type':2}")
+    assert g.account.blocked == [50]
+    // Channels of servers are no conversations.
+    hand(mut g, "CHANNEL_CREATE", "{'id':'33','guild_id':'20','type':0,'name':'new'}")
+    assert g.account.chats().len() == 2
+}
+
+test "reading on another device is noticed" {
+    let g = arrived(hello())
+    hand(mut g, "MESSAGE_ACK", "{'channel_id':'31','message_id':'900'}")
+    hand(mut g, "MESSAGE_ACK", "{'channel_id':'60','message_id':'1','manual':true}")
+    hand(mut g, "MESSAGE_ACK", "{'channel_id':'60','message_id':'1','ack_type':3}")
+    assert g.reads == [(31, false), (60, true)]
+}
+
+test "a mute can run out" {
+    let g = arrived(hello())
+    hand(mut g, "USER_GUILD_SETTINGS_UPDATE", "{'guild_id':'20','message_notifications':1,'muted':true,'mute_config':{'end_time':'1970-01-01T00:01:00+00:00'},'channel_overrides':[]}")
+    assert g.servers()[1].categories[0].channels[0].muted
+    g.account.wall = 61
+    let c = g.servers()[1].categories[0].channels[0].clone()
+    assert !c.muted && c.alerts == .Mentions
+}
+
+test "a call on another device ends ours instead of fighting over it" {
+    let g = arrived(hello())
+    hand(mut g, "VOICE_STATE_UPDATE", "{'guild_id':'20','user_id':'10','channel_id':'32','session_id':'phone'}")
+    assert g.own.len() == 0
+    hand(mut g, "VOICE_STATE_UPDATE", "{'guild_id':'20','user_id':'10','channel_id':'32','session_id':'mine'}")
+    assert g.own == [OwnPlace { guild: 20, channel: 32, session_id: "mine" }]
+    g.own.clear()
+    hand(mut g, "VOICE_STATE_UPDATE", "{'guild_id':'22','user_id':'10','channel_id':'41','session_id':'phone'}")
+    assert g.own == [OwnPlace { guild: 20, channel: 0, session_id: "" }]
+}
+
+test "only real tokens are taken from the clipboard" {
+    let good = "AAAAAAAAAAAAAAAAAAAAAAAA.BBBBBB.cccccccccccccccccccc_ccccccc-c12345678"
+    for text in [good.clone(), "  \"$good\"\n", "Authorization: $good", "authorization: '$good'"] {
+        if read_token(text) is .Some(t) { assert t.eq_str(good) } else { assert false }
+    }
+    for text in ["", "hello", "Bot $good", "$good $good", "https://discord.com/channels/1/2/3/4/5/6/7/8/9/10/11/12/13", "my password is a very long sentence with dots. And more. Yes"] {
+        assert read_token(text) is .None
+    }
+}

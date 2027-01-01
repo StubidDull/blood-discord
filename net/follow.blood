@@ -7,16 +7,40 @@ namespace blood_discord.net
     Online
     /// Lost for now. We try again after `seconds`.
     Waiting { why: str, seconds: u64 }
-    /// Given up, because trying again can't help.
-    Stopped { why: str }
+}
+
+/// What the user decides on the login page, and why we may have to stop.
+pub enum Entry {
+    /// Log in with this token of a user account.
+    User(std.Redacted<str>)
+    /// Log in as the bot whose token is in KWallet.
+    Bot
+    /// Log out. The user account's token is removed from KWallet.
+    Out
+    /// Discord wants something from the user first.
+    Halt(str)
+    /// Discord no longer accepts the token.
+    Dead
 }
 
 /// Something the window should know.
 pub enum News {
     Status(Status)
     /// Who we are logged in as.
-    Me { id: u64, name: str }
+    Me { id: u64, name: str, bot: bool }
+    /// Nobody is logged in. `why` says what went wrong, or is "".
+    LoggedOut { why: str }
+    /// The login works but could not be stored in KWallet.
+    NotKept
     Servers(Vec<Server>)
+    /// The conversations of a user account.
+    Chats(Vec<Chat>)
+    /// People this account has blocked.
+    Blocked(Vec<u64>)
+    /// Channels with messages from before the login that were not read yet.
+    Unread(Vec<u64>)
+    /// A channel was read on another device, or marked as unread there.
+    Read { channel: u64, unread: bool }
     /// A new message, or the new version of one we may know.
     Message(Message)
     Changed(Message)
@@ -75,75 +99,198 @@ priv fn serve_calls(mut g: Gateway, voice: std.sync.Channel<Order>, moves: std.s
     while moves.try_recv() is .Ok(m) { g.move_to(m) }
 }
 
-/// One connection, from login until it ends. Sets `online` once Discord accepted the login.
-priv fn session(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>, stop: std.tasks.CancelToken, mut online: bool)
+/// How long changes may wait for a quiet moment.
+priv const LONGEST_DELAY_NS: u64 = 500_000_000
+
+/// Shows what changed since the last time.
+priv fn publish(mut g: Gateway, news: std.sync.Channel<News>, mut first: bool) {
+    if g.changed {
+        g.changed = false
+        tell(news, News.Servers(g.servers()))
+        if g.user {
+            tell(news, News.Chats(g.account.chats()))
+            tell(news, News.Blocked(g.account.blocked.clone()))
+            if first { tell(news, News.Unread(g.unread())) }
+            first = false
+        }
+    }
+    if g.people_changed {
+        g.people_changed = false
+        tell(news, News.People(g.people.clone()))
+    }
+}
+
+/// What is known about the current login.
+priv struct Visit {
+    login: Login
+    /// Whether the token still has to be stored.
+    fresh: bool
+    /// Whether Discord accepted the last connection.
+    online: bool = false
+}
+
+/// What can end a connection from our side.
+@derive(Copy) priv enum End { Closing, Out }
+
+/// One connection, from login until it ends.
+priv fn session(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>, doors: std.sync.Channel<Entry>, stop: std.tasks.CancelToken, mut visit: Visit) -> End
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls }
     fails { Stop } {
-    let g = Gateway.new(load_bot_token()?)
+    let g = Gateway.new(visit.login.token.clone())
+    g.user = visit.login.user
     g.intents = WITH_MESSAGES
     let conn = open(GATEWAY_URL)?
     defer http.WsConn.close(move conn, http.WsClose.normal(), 1000)
+    let first = true
+    let shown = std.sys.Clock.now()
     while !stop.is_cancelled() {
+        match doors.try_recv() {
+            .Ok(.Out) => return End.Out
+            .Ok(.Halt(why)) => fail Stop { why, retry: false, halt: true }
+            .Ok(.Dead) => fail Stop { why: "", retry: false, dead: true }
+            _ => {}
+        }
         g.tick(std.sys.Clock.now())
         send_all(mut conn, mut g.outbox)?
         // While more keeps coming, only look; show the result once it is quiet.
-        match poll(mut conn, if g.changed { 20_000_000 } else { LOOK_NS })? {
-            .Text(t) => g.on_text(t, std.sys.Clock.now())
+        let waiting = g.changed || g.people_changed
+        let event = poll(mut conn, if waiting { 20_000_000 } else { LOOK_NS })?
+        let now = std.sys.Clock.now()
+        if !waiting { shown = now }
+        match event {
+            .Text(t) => {
+                g.account.wall = std.time.wall_ns() / 1_000_000_000
+                g.on_text(t, now)
+                if now - shown > LONGEST_DELAY_NS { publish(mut g, news, mut first) }
+            }
             .Closed { code, reason } => fail closed_by_discord(code, reason)
             .Binary(_) => {}
-            .Nothing => {
-                if g.changed {
-                    g.changed = false
-                    tell(news, News.Servers(g.directory.servers()))
-                }
-                if g.people_changed {
-                    g.people_changed = false
-                    tell(news, News.People(g.people.clone()))
-                }
-            }
+            .Nothing => publish(mut g, news, mut first)
         }
-        for e in std.mem.take(mut g.mail) { deliver(news, e, g.me) }
-        if g.ended is .Some(why) { fail Stop { why: why.clone() } }
-        if !online && g.me != 0 {
-            online = true
-            tell(news, News.Me { id: g.me, name: g.bot_name.clone() })
+        if g.refused is .Some(why) { fail Stop { why: why.clone(), retry: false, halt: true } }
+        if !visit.online && g.me != 0 {
+            visit.online = true
+            if visit.fresh && visit.login.user && !save_user_token(visit.login.token) { tell(news, News.NotKept) }
+            visit.fresh = false
+            tell(news, News.Me { id: g.me, name: g.own_name.clone(), bot: !g.user })
             tell(news, News.Status(Status.Online))
             // Wishes from before this login are out of date. The voice task repeats them.
             while moves.try_recv() is .Ok(_) {}
             let _ = voice.try_send(Order.Online { me: g.me })
         }
-        if online { serve_calls(mut g, voice, moves) }
+        for e in std.mem.take(mut g.mail) { deliver(news, e, g.me) }
+        for x in std.mem.take(mut g.reads) { tell(news, News.Read { channel: x.0, unread: x.1 }) }
+        if g.ended is .Some(why) { fail Stop { why: why.clone() } }
+        if visit.online { serve_calls(mut g, voice, moves) }
     }
+    End.Closing
 }
 
-/// Stays connected until the task around it is cancelled or trying again makes no sense.
-pub fn follow(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls } {
-    // The inner scope gives us a token that tells when the outer one is cancelled.
-    scope { keep_going(news, voice, moves, std.tasks.scope_token()) }
+/// Waits for the user's next decision, at most `seconds` (0: as long as it takes).
+priv fn next_entry(doors: std.sync.Channel<Entry>, stop: std.tasks.CancelToken, seconds: u64) -> Option<Entry> needs { std.tasks.Tasks } {
+    let left = seconds * 10
+    while !stop.is_cancelled() {
+        if doors.try_recv() is .Ok(e) { return .Some(e) }
+        if seconds > 0 {
+            if left == 0 { return .None }
+            left -= 1
+        }
+        std.tasks.sleep(std.time.millis(100)) catch {
+            std.tasks.Cancelled { .. } => return .None
+        }
+    }
+    .None
 }
 
-priv fn keep_going(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>, stop: std.tasks.CancelToken)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls } {
+/// Keeps one account connected until the user logs out, the app closes, or trying again makes no sense.
+priv fn stay(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>, doors: std.sync.Channel<Entry>, stop: std.tasks.CancelToken, mut visit: Visit) -> End
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls }
+    fails { Stop } {
     let wait: u64 = 0
     while !stop.is_cancelled() {
         tell(news, News.Status(Status.Connecting))
-        let online = false
-        let problem = try {
-            session(news, voice, moves, stop, mut online)?
-            return
-        } catch {
-            Stop { why, retry } => Stop { why, retry }
-        }
+        visit.online = false
+        let result = try session(news, voice, moves, doors, stop, mut visit)
         let _ = voice.try_send(Order.Offline)
-        if !problem.retry {
-            tell(news, News.Status(Status.Stopped { why: problem.why.clone() }))
-            return
+        let problem = match result {
+            .Ok(end) => return end
+            .Err(x) => x
         }
-        wait = next_wait(wait, online)
+        if !problem.retry { fail problem }
+        wait = next_wait(wait, visit.online)
         tell(news, News.Status(Status.Waiting { why: problem.why.clone(), seconds: wait }))
-        std.tasks.sleep(std.time.seconds(wait.to_i64())) catch {
-            std.tasks.Cancelled { .. } => return
+        match next_entry(doors, stop, wait) {
+            .Some(.Out) => return End.Out
+            .Some(.Halt(why)) => fail Stop { why, retry: false, halt: true }
+            .Some(.Dead) => fail Stop { why: "", retry: false, dead: true }
+            _ => {}
+        }
+    }
+    End.Closing
+}
+
+/// The login stored in KWallet. A user account comes before the bot.
+priv fn stored_login() -> Option<Login> needs { std.sys.Process } {
+    let account = try load_user_token()
+    if account is .Ok(token) { return .Some(Login { token, user: true }) }
+    let bot = try load_bot_token()
+    if bot is .Ok(token) { return .Some(Login { token }) }
+    .None
+}
+
+/// Stays connected until the task around it is cancelled. Without a login it waits for the window.
+pub fn follow(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>, doors: std.sync.Channel<Entry>, asks: std.sync.Channel<Ask>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls } {
+    // The inner scope gives us a token that tells when the outer one is cancelled.
+    scope { keep_going(news, voice, moves, doors, asks, std.tasks.scope_token()) }
+}
+
+priv fn keep_going(news: std.sync.Channel<News>, voice: std.sync.Channel<Order>, moves: std.sync.Channel<Move>, doors: std.sync.Channel<Entry>, asks: std.sync.Channel<Ask>, stop: std.tasks.CancelToken)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Process, std.tasks.Tasks, http.HostLookup, tls.Tls } {
+    let login = stored_login()
+    let fresh = false
+    if login is .None { tell(news, News.LoggedOut { why: "" }) }
+    while !stop.is_cancelled() {
+        if login is .Some(x) {
+            let _ = asks.try_send(Ask.Use(x.clone()))
+            let visit = Visit { login: x.clone(), fresh }
+            let result = try stay(news, voice, moves, doors, stop, mut visit)
+            let _ = asks.try_send(Ask.Forget)
+            login = .None
+            let why = ""
+            match result {
+                .Ok(.Closing) => return
+                .Ok(.Out) => if visit.login.user { forget_user_token() }
+                .Err(problem) => {
+                    why = problem.why.clone()
+                    if problem.dead {
+                        if visit.login.user {
+                            // It is worth nothing any more, and would only fail again at the next start.
+                            forget_user_token()
+                            why = "Discord does not accept this login, or has ended it. It may have noticed the unofficial app. Look at the account in the official app before you decide anything else."
+                        } else {
+                            why = "Discord did not accept the bot token. Store it again (see README)."
+                        }
+                    }
+                }
+            }
+            tell(news, News.LoggedOut { why })
+            continue
+        }
+        match next_entry(doors, stop, 0) {
+            .Some(.User(token)) => {
+                login = .Some(Login { token, user: true })
+                fresh = true
+            }
+            .Some(.Bot) => {
+                fresh = false
+                let found = try load_bot_token()
+                match found {
+                    .Ok(token) => login = .Some(Login { token })
+                    .Err(problem) => tell(news, News.LoggedOut { why: problem.why.clone() })
+                }
+            }
+            _ => {}
         }
     }
 }

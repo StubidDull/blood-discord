@@ -126,12 +126,12 @@ priv fn device_list(mut v: ui.View<Msg>, l: Look, heading: str, list: Vec<blood_
     v.spacer("$kind-gap", .Fill, fixed(16.0))
 }
 
-/// The main area with the sound settings.
+/// The main area with the settings for sound and the account.
 pub fn sound_settings(s: State, l: Look, mut v: ui.View<Msg>) {
     let bg = v.style(ui.Style { bg: .Some(l.main) })
     v.col("main", ui.Box { style: bg, h: .Fill }) { mut v =>
         bar(mut v, l, "top") { mut v =>
-            one_line(mut v, "name", "Sound", 15.0, ui.FACE_SEMIBOLD, l.t.text)
+            one_line(mut v, "name", "Settings", 15.0, ui.FACE_SEMIBOLD, l.t.text)
             small_button(mut v, l, "close", "Close", false, Msg.Sound)
         }
         let pad = v.style(ui.Style { pad: ui.Insets.all(16.0) })
@@ -139,6 +139,11 @@ pub fn sound_settings(s: State, l: Look, mut v: ui.View<Msg>) {
             device_list(mut v, l, "Microphone", s.mics, s.settings.mic, true)
             device_list(mut v, l, "Speakers or headphones", s.speakers, s.settings.speaker, false)
             v.text_box("note", "Changes work at once, also during a call.", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
+            v.spacer("gap", .Fill, fixed(16.0))
+            v.text_box("who", "Account", .Fill, .Hug, font(mut v, 14.0, ui.FACE_SEMIBOLD, l.t.text))
+            let about = if s.bot { "Logged in as the bot ${s.name}. Its token stays in KWallet." } else { "Logged in as ${s.name}. Logging out removes the token from KWallet." }
+            v.text_box("about", about, .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+            v.row("out", ui.Box { pad: ui.Insets.xy(0.0, 6.0) }) { mut v => plain_button(mut v, l, "button", "Log out", Msg.LogOut) }
         }
     }
 }

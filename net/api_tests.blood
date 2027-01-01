@@ -7,7 +7,7 @@ fn busy(wait: str) -> http.ClientStubConfig {
 }
 
 fn get() -> std.Result<std.json.Value, Stop> needs { http.Client, std.tasks.Tasks } {
-    try call(std.Redacted.new("secret"), http.ClientRequest.get("https://discord.com/x"))
+    try call(Login { token: std.Redacted.new("secret") }, http.ClientRequest.get("https://discord.com/x"))
 }
 
 test "we wait when told to slow down, and give up after three tries" {
@@ -34,4 +34,66 @@ test "errors are not repeated and never show the token" {
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 1 && sent[0].headers.get("Authorization") == .Some("Bot secret")
     }
+}
+
+test "a user account is named differently, and we don't pretend to be another app" {
+    let config = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 204 }) }
+    provide { std.tasks.PoolTasks, http.Client.Stub(config) } {
+        let login = Login { token: std.Redacted.new("secret"), user: true }
+        mark_read(login, 30, 40)?
+        // Bots have no read marks, so nothing is sent for them.
+        mark_read(Login { token: std.Redacted.new("secret") }, 30, 40)?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1 && sent[0].url.contains("/channels/30/messages/40/ack")
+        assert sent[0].headers.get("Authorization") == .Some("secret") && sent[0].headers.get("User-Agent") == .Some("blood_discord/0.1")
+    } catch {
+        Stop { .. } => assert false
+    }
+}
+
+test "after a captcha nothing more is sent" {
+    let config = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 400, body: std.bytes.of_str("{\"captcha_key\":[\"captcha-required\"]}") }) }
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, http.Client.Stub(config) } {
+        let asks = std.sync.Channel.new<Ask>(0)
+        let news = std.sync.Channel.new<News>(0)
+        let doors = std.sync.Channel.new<Entry>(0)
+        let _ = asks.try_send(Ask.Use(Login { token: std.Redacted.new("secret"), user: true }))
+        let _ = asks.try_send(Ask.Send { channel: 1, text: "a", tag: "1" })
+        let _ = asks.try_send(Ask.Send { channel: 1, text: "b", tag: "2" })
+        let _ = asks.try_send(Ask.History { channel: 1, before: 0 })
+        asks.close()
+        serve(asks, news, doors)
+        assert http.ClientStubCtrl.request_count() == 1
+        if doors.try_recv() is .Ok(.Halt(why)) { assert why.contains("captcha") } else { assert false }
+        let failed: u64 = 0
+        while news.try_recv() is .Ok(_) { failed += 1 }
+        assert failed == 3
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move news)
+        std.sync.Channel.release(move doors)
+    }
+}
+
+test "a token that died while in use is reported as dead" {
+    let config = http.ClientStubConfig { default_reply: .Some(http.StubReply.Ok { status: 401, body: std.bytes.of_str("{}") }) }
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, http.Client.Stub(config) } {
+        let asks = std.sync.Channel.new<Ask>(0)
+        let news = std.sync.Channel.new<News>(0)
+        let doors = std.sync.Channel.new<Entry>(0)
+        let _ = asks.try_send(Ask.Use(Login { token: std.Redacted.new("secret"), user: true }))
+        let _ = asks.try_send(Ask.History { channel: 1, before: 0 })
+        let _ = asks.try_send(Ask.History { channel: 2, before: 0 })
+        asks.close()
+        serve(asks, news, doors)
+        assert http.ClientStubCtrl.request_count() == 1
+        if doors.try_recv() is .Ok(.Dead) {} else { assert false }
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move news)
+        std.sync.Channel.release(move doors)
+    }
+}
+
+test "only some answers stop everything" {
+    assert is_final(401, "") && is_final(403, "{\"code\":40002}") && is_final(400, "{\"captcha_key\":[]}")
+    assert !is_final(403, "{\"code\":50001}") && !is_final(500, "") && !is_final(429, "{}")
 }

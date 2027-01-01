@@ -1,7 +1,7 @@
 # Blood Discord
 
 A small native Discord client for Linux, written in Blood.
-Unofficial: use it only with a spare account.
+Unofficial: use it only with a spare account or a bot.
 
 - **Blood version:** 0.0.30 (pinned in `package.blood`)
 - **Graphics library:** wgpu-native v29.0.1.1, in `vendor/wgpu-native`, from
@@ -20,10 +20,26 @@ Unofficial: use it only with a spare account.
     ./build.sh
     ./blood_discord
 
-It logs in with the bot token from KWallet (see "Voice test", steps 1 to 3) and shows the
-servers, channels and messages that bot can see. Write at the bottom, Enter sends. The direct
-messages are made-up examples until somebody writes to the bot, because Discord gives bots no
-list of them. No user account is used yet.
+Without a login it opens the login page. There are two ways in:
+
+- **User account.** The page explains how to copy the account's token from the browser. The app
+  checks it with Discord and stores it in KWallet. It is never shown, and only text that looks like
+  a token is taken from the clipboard. Discord forbids user accounts in unofficial apps and can ban
+  them, so only use one you can afford to lose.
+- **Bot.** Uses the bot token from KWallet (see "Voice test", steps 1 to 3).
+
+At the next start it logs in by itself: with the user account if one is stored, otherwise with the
+bot. **Settings**, then **Log out** goes back to the login page and removes the user account's token
+from KWallet. The bot's token stays. From a terminal:
+
+    secret-tool clear app blood-discord kind user-token
+
+The app tells Discord that it is "blood_discord" and doesn't pretend to be an official app. If
+Discord asks for a captcha or wants the account confirmed, it stops sending anything and says so.
+
+Write at the bottom, Enter sends. With a user account the app shows all conversations, unread marks,
+and respects muted channels and blocked people. Channels you look at are marked as read. A bot gets no
+list of conversations; they appear when somebody writes.
 
 To read messages, the bot needs a switch: on https://discord.com/developers/applications open
 the application, then **Bot**, switch on **Message Content Intent** and save. In the server it
@@ -33,11 +49,11 @@ Notifications come for direct messages and mentions, and for all messages on ser
 to "All Messages", unless you are looking at that channel. They use Fedora's `notify-send`.
 
 If the connection drops, it tries again after 5 seconds, then 10, 20 and so on up to 5 minutes.
-With a wrong token it stops and says so.
+With a wrong token it goes back to the login page and says so.
 
 Click a voice channel to join it. The panel at the bottom left shows the call, with **Mute**,
 **Deafen** and **Leave**. Mute really stops the microphone, so the desktop no longer shows it as in
-use. **Sound** chooses microphone and speakers; the choice is saved in `settings.json` next to the
+use. **Settings** chooses microphone and speakers; the choice is saved in `settings.json` next to the
 program. The microphone is open all the time during a call; there is no push-to-talk.
 
 If a call breaks off, it joins again by itself, up to 6 times in a row with growing pauses. After a
@@ -54,7 +70,10 @@ Known gaps:
 - The text field has one line. Bold, links and so on show as typed, and text can't be selected.
 - No sending of files, no reactions, forums or threads. Moving pictures stand still.
 - No stage channels, video, screen sharing, or volume per person. No noise suppression.
-- The mute settings of an account are not read.
+- No calls in direct messages, and no starting of new conversations or joining of servers.
+- Mentions of a role don't count as mentions. No list of friends.
+- There is no official description of what Discord sends to user accounts. This app follows
+  https://docs.discord.food, which volunteers write.
 
 ## Voice test (stage 2)
 
@@ -98,6 +117,8 @@ It gives the same results as libsodium. The sound inside is encrypted by libdave
 
 1. Empty window (works)
 2. Voice test with an official bot (works)
-3. Servers, channels, DMs (works with the bot; login with a user account is still missing)
+3. Servers, channels, DMs (works with the bot; for user accounts see 6)
 4. Messages, images, notifications (works with the bot)
 5. Voice in the app (works with the bot)
+6. Login page and user accounts (the login works, but Discord ended it after about 3 seconds on
+   2027-01-01, so a user account is not usable here. The bot is.)

@@ -168,13 +168,13 @@ priv fn channel_list(s: State, l: Look, server: blood_discord.net.Server, mut v:
 }
 
 priv fn dm_list(s: State, l: Look, mut v: ui.View<Msg>) {
-    if s.dms.find_index({ d => d.example }) is .Some(_) {
-        v.text_box("note", "Example data. Discord gives bots no list of direct messages.", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
+    if s.dms.len() == 0 {
+        v.text_box("note", if s.bot { "Discord gives bots no list of conversations. They show up here when somebody writes." } else { "No conversations yet." }, .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
         v.spacer("gap", .Fill, fixed(8.0))
     }
     for d in s.dms {
         entry(mut v, l, "d${d.id}", d.id == s.picked, s.unread.contains(d.id), 44.0, d.id) { mut v, color =>
-            ui.kit.avatar_initials(mut v, "face", initials(d.name), 32.0, l.t.border, l.t.text, .Circle)
+            face(s, l, mut v, "face", d.name, d.icon, 32.0)
             v.col("text", ui.Box { gap: 0.0 }) { mut v =>
                 one_line(mut v, "name", d.name, 14.0, ui.FACE_MEDIUM, color)
                 if d.people > 1 {
@@ -186,12 +186,11 @@ priv fn dm_list(s: State, l: Look, mut v: ui.View<Msg>) {
 }
 
 /// The connection in a few words, for the corner at the bottom left.
-pub fn status_line(s: blood_discord.net.Status) -> str {
+pub fn status_line(s: blood_discord.net.Status, bot: bool) -> str {
     match s {
         .Connecting => "Connecting ..."
-        .Online => "Bot, connected"
+        .Online => if bot { "Bot, connected" } else { "Connected" }
         .Waiting { .. } => "No connection"
-        .Stopped { .. } => "Not connected"
     }
 }
 
@@ -225,9 +224,9 @@ priv fn sidebar(s: State, l: Look, mut v: ui.View<Msg>) {
             v.rect("dot", ui.Box { style: dot, w: fixed(8.0), h: fixed(8.0) })
             v.col("text", ui.Box {}) { mut v =>
                 one_line(mut v, "name", if s.name.len() > 0 { s.name } else { "Not logged in" }, 14.0, ui.FACE_MEDIUM, l.t.text)
-                one_line(mut v, "status", status_line(s.status), 12.0, ui.FACE_REGULAR, l.t.muted)
+                one_line(mut v, "status", status_line(s.status, s.bot), 12.0, ui.FACE_REGULAR, l.t.muted)
             }
-            small_button(mut v, l, "sound", "Sound", s.sound, Msg.Sound)
+            small_button(mut v, l, "sound", "Settings", s.sound, Msg.Sound)
         }
     }
 }
@@ -253,6 +252,10 @@ pub fn notice(mut v: ui.View<Msg>, l: Look, head: str, text: str) {
 /// Describes what the window shows.
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let l = look()
+    if s.page {
+        login_page(s, l, mut v)
+        return
+    }
     v.row("root", ui.Box { h: .Fill }) { mut v =>
         rail(s, l, mut v)
         sidebar(s, l, mut v)

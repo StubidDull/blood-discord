@@ -1,0 +1,134 @@
+/// The login page. The token itself is never shown, only whether there is one.
+namespace blood_discord
+
+/// One step of the guide: what to do, and what it looks like or what to do if it doesn't work.
+priv struct Step { what: str, more: str }
+
+/// The guide on the page. Kept apart from the drawing so that it is easy to change.
+priv fn steps() -> Vec<Step> {
+    [
+        Step {
+            what: "Open a private window in Firefox: Ctrl+Shift+P."
+            more: "That keeps your spare account apart from your normal one."
+        }
+        Step {
+            what: "Go to discord.com/login and log in with your spare account."
+            more: "If Discord offers to open its app, choose to continue in the browser. If it shows a captcha, solve it there."
+        }
+        Step {
+            what: "Press Ctrl+Shift+E."
+            more: "A panel opens with the \"Network\" tab. It lists what the page loads. If it doesn't open, press F12 and click \"Network\"."
+        }
+        Step {
+            what: "Type \"messages\" into the field \"Filter URLs\" in that panel."
+            more: "The list is probably empty now. That's fine."
+        }
+        Step {
+            what: "In Discord, click a text channel or a conversation you haven't opened yet."
+            more: "A line with \"messages?limit=50\" appears in the list. If not, click another channel."
+        }
+        Step {
+            what: "Click that line."
+            more: "Details open next to it. Stay on their first tab, \"Headers\"."
+        }
+        Step {
+            what: "Scroll down to \"Request Headers\" and find the line \"Authorization\"."
+            more: "There is also a part called \"Response Headers\" further up. That is the wrong one."
+        }
+        Step {
+            what: "Right-click the \"Authorization\" line and choose \"Copy Value\"."
+            more: "That is the token: a long row of letters and numbers with two dots in it."
+        }
+        Step {
+            what: "Come back here, click \"Paste\", then \"Log in\"."
+            more: "The app takes the token from the clipboard, hides it and then clears the clipboard."
+        }
+        Step {
+            what: "Press Meta+V and delete the token from the clipboard history."
+            more: "Meta is the Windows key."
+        }
+        Step {
+            what: "Close the private window, but don't click \"Log Out\" in it."
+            more: "Logging out there makes the token worthless, and you would have to start again. Changing the password does the same."
+        }
+    ]
+}
+
+/// What the page says about the token.
+pub fn token_note(s: State) -> str {
+    if s.secret is .Some(_) { "Token ready. It stays hidden." }
+    else if s.no_token { "That didn't look like a token, so nothing was kept." }
+    else { "No token yet." }
+}
+
+/// What the page says while it logs in, or "".
+pub fn login_progress(s: State) -> str {
+    if !s.trying { return "" }
+    match s.status {
+        .Waiting { why, seconds } => "$why Trying again in $seconds seconds."
+        _ => "Logging in ..."
+    }
+}
+
+priv fn strong_button(mut v: ui.View<Msg>, l: Look, key: str, text: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(l.t.accent), hover_bg: .Some(l.t.accent), radius: 6.0, pad: ui.Insets.xy(16.0, 9.0)
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD), color: .Some(ui.Color.from_rgb(0xffffff, 1.0))
+    })
+    v.button_styled(key, text, st, move msg)
+}
+
+pub fn login_page(s: State, l: Look, mut v: ui.View<Msg>) {
+    let bg = v.style(ui.Style { bg: .Some(l.main) })
+    v.col("login", ui.Box { style: bg, h: .Fill, align: .Center }) { mut v =>
+        let pad = v.style(ui.Style { pad: ui.Insets.all(24.0) })
+        v.col("page", ui.Box { style: pad, w: fixed(640.0), h: .Fill, gap: 12.0 }) { mut v =>
+            v.text_box("head", "Log in", .Fill, .Hug, font(mut v, 24.0, ui.FACE_SEMIBOLD, l.t.text))
+            if s.why.len() > 0 { v.text_box("why", s.why, .Fill, .Hug, font(mut v, 14.0, ui.FACE_MEDIUM, l.bad)) }
+            v.text_box("risk", "Discord forbids user accounts in apps like this one and can ban them. Only use an account you can afford to lose.", .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+            guide(l, mut v)
+            token_box(s, l, mut v)
+            v.text_box("care", "Whoever has the token controls the account. Paste it only here, never into a chat, a website or the browser's console. This app stores it in KWallet.", .Fill, .Hug, font(mut v, 12.0, ui.FACE_REGULAR, l.t.muted))
+        }
+    }
+}
+
+/// The steps. Only they scroll, so that the buttons below stay in view.
+priv fn guide(l: Look, mut v: ui.View<Msg>) {
+    let frame = v.style(ui.Style { bg: .Some(l.t.surface), radius: 8.0, pad: ui.Insets.all(16.0) })
+    v.scroll("guide", ui.Box { style: frame, h: .Fill, gap: 12.0 }) { mut v =>
+        let list = steps()
+        for i in 0..list.len() {
+            v.row("step$i", ui.Box { gap: 10.0 }) { mut v =>
+                v.text_box("n", "${i + 1}", fixed(20.0), .Hug, font(mut v, 14.0, ui.FACE_SEMIBOLD, l.t.muted))
+                v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text_box("what", list[i].what, .Fill, .Hug, font(mut v, 14.0, ui.FACE_MEDIUM, l.t.text))
+                    v.text_box("more", list[i].more, .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+                }
+            }
+        }
+        v.text_box("other", "In Chrome or Chromium: open the private window with Ctrl+Shift+N, and the panel with F12 and \"Network\". In step 8, mark the text behind \"Authorization\" and press Ctrl+C.", .Fill, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+    }
+}
+
+/// Whether there is a token, and the buttons.
+priv fn token_box(s: State, l: Look, mut v: ui.View<Msg>) {
+    let frame = v.style(ui.Style { bg: .Some(l.active), radius: 8.0 })
+    v.row("token", ui.Box { style: frame, h: fixed(48.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+        let ready = s.secret is .Some(_)
+        let dot = v.style(ui.Style { bg: .Some(if ready { l.good } else { l.t.border }), corners: .Circle })
+        v.rect("dot", ui.Box { style: dot, w: fixed(8.0), h: fixed(8.0) })
+        one_line(mut v, "note", token_note(s), 14.0, ui.FACE_REGULAR, if s.no_token { l.bad } else { l.t.text })
+        if !s.trying { small_button(mut v, l, "paste", "Paste", false, Msg.Paste) }
+    }
+    let progress = login_progress(s)
+    if progress.len() > 0 {
+        v.text_box("progress", progress, .Fill, .Hug, font(mut v, 14.0, ui.FACE_MEDIUM, l.t.text))
+        v.row("do", ui.Box {}) { mut v => plain_button(mut v, l, "cancel", "Cancel", Msg.LogOut) }
+        return
+    }
+    v.row("do", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if s.secret is .Some(_) { strong_button(mut v, l, "enter", "Log in", Msg.LogIn) }
+        plain_button(mut v, l, "bot", "Use the bot instead", Msg.UseBot)
+    }
+}

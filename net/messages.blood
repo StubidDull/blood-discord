@@ -26,6 +26,8 @@ namespace blood_discord.net
     pub files: Vec<str>
     /// Whether it mentions this account.
     pub calls_me: bool
+    /// Whether it does so only because it mentions everyone.
+    pub calls_all: bool = false
     /// Something that happened, such as "joined the server", instead of something said.
     pub event: bool
     /// The number we gave it when sending, or "".
@@ -162,7 +164,8 @@ pub fn read_message(v: std.json.Value, me: u64) -> Message needs { std.sys.Clock
             people.push(Named { id, name: display_name(user) })
         }
     }
-    if v.get_view("mention_everyone") is .Some(x) && (x.as_bool() ?? false) { calls_me = true }
+    let calls_all = flag(v, "mention_everyone") && !calls_me
+    if calls_all { calls_me = true }
 
     let pictures: Vec<Picture> = []
     let files: Vec<str> = []
@@ -213,7 +216,7 @@ pub fn read_message(v: std.json.Value, me: u64) -> Message needs { std.sys.Clock
         day: std.time.format_civil(local, "%e %B %Y").trim()
         clock: std.time.format_civil(local, "%H:%M")
         edited: text_at(v, "edited_timestamp").len() > 0
-        answers, pictures, files, calls_me
+        answers, pictures, files, calls_me, calls_all
         event: event is .Some(_)
         nonce: text_at(v, "nonce")
     }

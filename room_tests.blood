@@ -3,7 +3,7 @@ namespace blood_discord
 /// Server 20 is open, with its voice channel 2, and person 5 in there. We are person 7.
 fn at_home() -> State {
     let s = State {}
-    hear(mut s, .Me { id: 7, name: "tester" })
+    hear(mut s, .Me { id: 7, name: "tester", bot: true })
     hear(mut s, .Servers([example_server(20), example_server(30)]))
     hear(mut s, .People([blood_discord.net.Person { user: 5, guild: 20, channel: 2, name: "Mara" }]))
     s

@@ -1,15 +1,78 @@
 /// Secrets live in KWallet. We reach it through `secret-tool`, which is part of Fedora.
+/// They are never printed or written anywhere else.
 namespace blood_discord.net
 
-/// Reads the bot token from KWallet. It is never printed or written anywhere.
-pub fn load_bot_token() -> std.Redacted<str> needs { std.sys.Process } fails { Stop } {
+/// Who we are for Discord. `user` is false for an official bot.
+pub struct Login { pub token: std.Redacted<str>, pub user: bool = false }
+
+/// What goes into the "Authorization" line of a request.
+pub fn Login.proof(l: Login) -> str {
+    let token = l.token.expose().to_owned()
+    if l.user { token } else { "Bot $token" }
+}
+
+priv fn token_args(action: str, kind: str) -> std.sys.Command {
     let cmd = std.sys.command("secret-tool")
-    cmd.args = ["lookup", "app", "blood-discord", "kind", "bot-token"]
-    let out = std.sys.Process.run(cmd) catch {
+    cmd.args = [action.clone(), "app", "blood-discord", "kind", kind.clone()]
+    cmd
+}
+
+priv fn look_up(kind: str, missing: str) -> std.Redacted<str> needs { std.sys.Process } fails { Stop } {
+    let out = std.sys.Process.run(token_args("lookup", kind)) catch {
         std.sys.IoError { .. } => fail Stop { why: "Could not start secret-tool.", retry: false }
-        std.sys.Nonzero { .. } => fail Stop { why: "There is no bot token in KWallet yet (see README).", retry: false }
+        std.sys.Nonzero { .. } => fail Stop { why: missing.clone(), retry: false }
     }
     let token = out.stdout.trim()
-    if token.len() == 0 { fail Stop { why: "The stored bot token is empty.", retry: false } }
+    if token.len() == 0 { fail Stop { why: missing.clone(), retry: false } }
     std.Redacted.new(token)
+}
+
+/// Reads the bot token from KWallet.
+pub fn load_bot_token() -> std.Redacted<str> needs { std.sys.Process } fails { Stop } {
+    look_up("bot-token", "There is no bot token in KWallet yet (see README).")?
+}
+
+/// Reads the token of the user account from KWallet.
+pub fn load_user_token() -> std.Redacted<str> needs { std.sys.Process } fails { Stop } {
+    look_up("user-token", "No user account is stored in KWallet.")?
+}
+
+/// Stores the token of the user account. It goes through a pipe, because other programs can see
+/// the arguments a program was started with.
+pub fn save_user_token(token: std.Redacted<str>) -> bool needs { std.sys.Process } {
+    let cmd = token_args("store", "user-token")
+    cmd.args.push("--label=Blood Discord account")
+    try {
+        let child = std.sys.spawn_stdin(cmd)?
+        let written = try child.write_all(std.bytes.of_str(token.expose().to_owned()))
+        let out = std.sys.PipeChild.close(move child)?
+        written.is_ok() && out.status == std.sys.Exit.Code { code: 0 }
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Removes the token of the user account from KWallet. The bot's stays.
+pub fn forget_user_token() needs { std.sys.Process } {
+    let _ = std.sys.Process.run_status(token_args("clear", "user-token")) catch {
+        std.sys.IoError { .. } => return
+    }
+}
+
+/// Takes a token out of copied text. Anything that can't be one is refused, so that other things
+/// from the clipboard never get sent to Discord.
+pub fn read_token(copied: str) -> Option<std.Redacted<str>> {
+    let text = copied.trim()
+    if std.text.ascii_lower_str(text).starts_with("authorization:") { text = text[14..].trim() }
+    text = text.replace("\"", "").replace("'", "").trim()
+    if text.len() < 50 || text.len() > 200 { return .None }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let fine = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !fine { return .None }
+    }
+    let parts = text.split(".")
+    if parts.len() < 2 || parts.len() > 3 || parts.contains("") { return .None }
+    if parts.len() == 2 && parts[0] != "mfa" { return .None }
+    .Some(std.Redacted.new(text))
 }
