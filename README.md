@@ -1,7 +1,52 @@
 # Blood Discord
 
-A small native Discord client for Linux, written in Blood.
-Unofficial: use it only with a spare account or a bot.
+A small native Discord client for Linux, written in [Blood](https://github.com/anomalyco/blood).
+No Electron, no built-in browser.
+
+> **Fair warning: this is really shitty.** It is a hobby and learning project, it can do a fraction of
+> what Discord can, and it will break. If you need something that works, use the official app.
+
+> **Unofficial.** Not made, approved or supported by Discord, and not connected to Discord Inc.
+
+It logs in with **a bot that you make yourself**, not with your normal account. That means: you can
+read, write and join voice calls on servers the bot was added to, and exchange direct messages with
+people there. Your own friends list, conversations and calls outside of servers are not in it.
+
+## Technical details
+
+| | |
+|---|---|
+| Memory on the login page | 158 MB (80 MB) |
+| Memory logged in, one channel open with 50 messages and 27 pictures | 241 MB (152 MB) |
+| Graphics memory | 215 MB |
+| Processor | 0 % on the login page, about 1 % of one core while switching between channels |
+| Size of the program | 7.5 MB, plus 29 MB of libraries and a font |
+| Code | about 7,400 lines of Blood with tests, and 500 lines of C |
+| Window | Wayland, drawn with Vulkan (wgpu-native) |
+| Sound | PipeWire and Opus |
+| Encryption in calls | libdave, Discord's own library for end-to-end encryption |
+
+Measured on 2027-01-01 with a made-up server, on Fedora 45 with KDE, a Ryzen 5 5600 and an RTX 5070.
+It was one short measurement: other computers will differ, and memory grows with every picture you
+load. Calls were not measured. The first number counts everything the app uses, also what it shares with
+other programs. The one in brackets counts only its part of the shared memory.
+
+## Disclaimers
+
+- **No guarantee.** Use it at your own risk. See `LICENSE`.
+- **Don't log in with your normal account.** Discord forbids user accounts in unofficial apps and can
+  ban them. The app can do it, but in our test Discord ended the login after about 3 seconds.
+- **Keep your bot's token secret.** Whoever has it controls the bot. If it gets out, click **Reset
+  Token** in the developer portal.
+- **Tell people** that the bot is you, and that it can read messages and listen in calls. Add it only
+  to servers where that is fine.
+- **Not checked by security experts.** Parts of it use young libraries, see "Encryption" below.
+- **Tested on one computer only**, the one above. Other distributions, desktops and graphics cards may not work.
+- **Blood is very new** and changes quickly. Other versions than the one below probably won't build this.
+- "Discord" is a trademark of Discord Inc. The name is used here only to say what the app connects to.
+  The look follows Discord's, but the icons are our own, and its logo and font are not included.
+
+## What it is built with
 
 - **Blood version:** 0.0.30 (pinned in `package.blood`)
 - **Graphics library:** wgpu-native v29.0.1.1, in `vendor/wgpu-native`, from
