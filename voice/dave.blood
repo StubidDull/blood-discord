@@ -1,0 +1,22 @@
+/// Discord's end-to-end encryption (DAVE), through `native/dave_bridge.c`.
+namespace blood_discord.voice
+
+@repr(transparent) @derive(Copy) pub struct DaveHandle { priv raw: u64 }
+
+pub extern service DaveLib {
+    fn max_version() -> u32 = "bd_dave_max_version"
+    fn new(self_id: u64) -> Option<DaveHandle> = "bd_dave_new"
+    fn free(d: DaveHandle) = "bd_dave_free"
+    fn init(d: DaveHandle, version: u32, group_id: u64) = "bd_dave_init"
+    fn key_package(d: DaveHandle, mut out: [u8]) -> i64 = "bd_dave_key_package"
+    fn external_sender(d: DaveHandle, data: [u8]) = "bd_dave_external_sender"
+    fn add_user(d: DaveHandle, user_id: u64) -> i32 = "bd_dave_add_user"
+    fn remove_user(d: DaveHandle, user_id: u64) = "bd_dave_remove_user"
+    fn proposals(d: DaveHandle, data: [u8], mut out: [u8]) -> i64 = "bd_dave_proposals"
+    fn commit(d: DaveHandle, data: [u8]) -> i32 = "bd_dave_commit"
+    fn welcome(d: DaveHandle, data: [u8]) -> i32 = "bd_dave_welcome"
+    fn update_receivers(d: DaveHandle) = "bd_dave_update_receivers"
+    fn update_sender(d: DaveHandle, ssrc: u32) -> i32 = "bd_dave_update_sender"
+    fn encrypt(d: DaveHandle, ssrc: u32, data: [u8], mut out: [u8]) -> i64 = "bd_dave_encrypt"
+    fn decrypt(d: DaveHandle, user_id: u64, data: [u8], mut out: [u8]) -> i64 = "bd_dave_decrypt"
+}

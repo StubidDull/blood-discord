@@ -1,0 +1,86 @@
+/// Small helpers for Discord's WebSocket connections.
+namespace blood_discord.net
+
+/// Something to send over a WebSocket.
+pub enum Outgoing { Text(str), Binary(Vec<u8>) }
+
+/// What a short look at a connection found.
+pub enum Incoming {
+    Nothing
+    Text(str)
+    Binary(Vec<u8>)
+    /// The server ended the connection. `code` is 0 if it gave no reason.
+    Closed { code: u16, reason: str }
+}
+
+/// Why we had to stop, in words. Never holds message contents, because those can be secret.
+@derive(Show) pub struct Stop { pub why: str }
+
+priv fn closed(c: http.WsClosed) -> Incoming {
+    match c {
+        .Clean(http.WsClose.Status { code, reason }) => Incoming.Closed { code, reason: reason.clone() }
+        .Clean(http.WsClose.NoStatus) => Incoming.Closed { code: 0, reason: "" }
+        .Abnormal => Incoming.Closed { code: 0, reason: "connection lost" }
+    }
+}
+
+/// Opens a secure WebSocket.
+pub fn open(url: str) -> http.WsConn
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+    fails { Stop } {
+    let big: u64 = 32 * 1024 * 1024
+    let client = http.WsClientConfig { max_frame_bytes: big, max_message_bytes: big }
+    http.WsConn.connect(url, [], .None, http.WsDialConfig { client }) catch {
+        e => fail Stop { why: "could not connect: $e" }
+    }
+}
+
+/// Returns the next message, waiting at most `wait_ns`.
+pub fn poll(mut conn: http.WsConn, wait_ns: u64) -> Incoming
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Stop } {
+    let event = conn.next_event(std.sys.Clock.now() + wait_ns) catch {
+        http.WsConnError.Transport(http.FetchError.Timeout) => return Incoming.Nothing
+        e => fail Stop { why: "$e" }
+    }
+    match move event {
+        .Some(http.WsEvent.Message(http.WsMessage.Text(t))) => Incoming.Text(t)
+        .Some(http.WsEvent.Message(http.WsMessage.Binary(b))) => Incoming.Binary(b)
+        .Some(http.WsEvent.Closed(c)) => closed(c)
+        .Some(_) => Incoming.Nothing
+        .None => Incoming.Closed { code: 0, reason: "connection ended" }
+    }
+}
+
+/// Sends everything in `outbox` and empties it.
+pub fn send_all(mut conn: http.WsConn, mut outbox: Vec<Outgoing>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Stop } {
+    for item in std.mem.take(mut outbox) {
+        let deadline = std.sys.Clock.now() + 5_000_000_000
+        let sent = try {
+            match item {
+                .Text(t) => conn.send_text(t, deadline)?
+                .Binary(b) => conn.send_binary(b, deadline)?
+            }
+            true
+        } catch {
+            e => fail Stop { why: "could not send: $e" }
+        }
+        let _ = sent
+    }
+}
+
+/// `v[key]` as text, or "" if it is missing.
+pub fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+/// `v[key]` as a number, if it is one.
+pub fn number_at(v: std.json.Value, key: str) -> Option<u64> {
+    if v.get_view(key) is .Some(x) { x.as_u64() } else { .None }
+}
+
+/// A Discord ID. They are sent as text, because they are too big for some languages.
+pub fn id_at(v: std.json.Value, key: str) -> u64 { std.num.parse_u64(text_at(v, key)) ?? 0 }
+
+/// `s` with quotation marks, safe to put into JSON.
+pub fn quoted(s: str) -> str { std.json.encode(s) }

@@ -1,0 +1,152 @@
+/// Turns sound into Opus and back, and mixes everyone who is talking.
+namespace blood_discord.voice
+
+@repr(transparent) @derive(Copy) pub struct Encoder { priv raw: u64 }
+@repr(transparent) @derive(Copy) pub struct Decoder { priv raw: u64 }
+@repr(transparent) @derive(Copy) pub struct AudioHandle { priv raw: u64 }
+
+/// The Opus library from Fedora.
+pub extern service OpusLib {
+    fn encoder_create(rate: i32, channels: i32, purpose: i32, mut error: i32) -> Option<Encoder> = "opus_encoder_create"
+    fn encode(e: Encoder, @ptr pcm: [i16], samples: i32, @ptr mut out: [u8], cap: i32) -> i32 = "opus_encode"
+    fn encoder_destroy(e: Encoder) = "opus_encoder_destroy"
+    fn decoder_create(rate: i32, channels: i32, mut error: i32) -> Option<Decoder> = "opus_decoder_create"
+    fn decode(d: Decoder, @ptr data: [u8], len: i32, @ptr mut pcm: [i16], samples: i32, repair: i32) -> i32 = "opus_decode"
+    fn decoder_destroy(d: Decoder) = "opus_decoder_destroy"
+}
+
+/// Microphone and speakers, through `native/audio_pipewire.c`.
+pub extern service AudioLib {
+    fn open() -> Option<AudioHandle> = "bd_audio_open"
+    fn ok(a: AudioHandle) -> i32 = "bd_audio_ok"
+    fn waiting(a: AudioHandle) -> u64 = "bd_audio_waiting"
+    fn read(a: AudioHandle, mut out: [i16]) -> u64 = "bd_audio_read"
+    fn write(a: AudioHandle, pcm: [i16]) -> u64 = "bd_audio_write"
+    fn close(a: AudioHandle) = "bd_audio_close"
+}
+
+priv const RATE: i32 = 48000
+/// Opus' setting for speech.
+priv const PURPOSE_VOICE: i32 = 2048
+/// The longest piece Opus can contain: 120 ms.
+priv const MAX_SAMPLES: u64 = 5760
+/// Wait for this many pieces before playing, so small network delays aren't audible.
+priv const START_FRAMES: u64 = 3
+/// Throw old sound away beyond this, so the delay can't grow.
+priv const MAX_FRAMES: u64 = 25
+
+pub fn new_encoder() -> Option<Encoder> needs { OpusLib } {
+    let error: i32 = 0
+    OpusLib.encoder_create(RATE, 2, PURPOSE_VOICE, mut error)
+}
+
+/// Compresses one 20 ms piece. Returns nothing if Opus refuses it.
+pub fn compress(e: Encoder, frame: [i16]) -> Option<Vec<u8>> needs { OpusLib } {
+    if frame.len() != FRAME_VALUES { return .None }
+    let out: Vec<u8> = Vec.filled(1275, 0u8)
+    let n = OpusLib.encode(e, frame, FRAME_SAMPLES.to_i32(), mut out.items.slice_mut(0, 1275), 1275)
+    if n <= 0 { return .None }
+    out.truncate(n.to_u64())
+    .Some(out)
+}
+
+/// The waiting sound of one person.
+priv struct Stream {
+    ssrc: u32
+    decoder: Decoder
+    frames: std.VecDeque<Vec<i16>> = std.VecDeque.new()
+    last: u16
+    playing: bool = false
+}
+
+/// Collects sound from everyone and hands out the mix in 20 ms pieces.
+pub struct Mixer { priv streams: Vec<Stream> = [] }
+
+pub fn Mixer.new() -> Mixer { Mixer {} }
+
+/// Is `a` newer than `b`? Packet numbers start again at 0 after 65535.
+pub fn is_newer(a: u16, b: u16) -> bool {
+    let ahead = (a.to_u32() + 65536 - b.to_u32()) % 65536
+    ahead != 0 && ahead < 32768
+}
+
+priv fn Mixer.index(mut m: Mixer, heard: Heard) -> Option<u64> needs { OpusLib } {
+    for i in 0..m.streams.len() {
+        if m.streams[i].ssrc == heard.ssrc { return .Some(i) }
+    }
+    let error: i32 = 0
+    let .Some(decoder) = OpusLib.decoder_create(RATE, 2, mut error) else { return .None }
+    // One before the current number, so this first piece counts as new.
+    let last = ((heard.sequence.to_u32() + 65535) % 65536).to_u16()
+    m.streams.push(Stream { ssrc: heard.ssrc, decoder, last })
+    .Some(m.streams.len() - 1)
+}
+
+/// Adds a received piece of sound. Late and repeated pieces are dropped.
+pub fn Mixer.add(mut m: Mixer, heard: Heard) needs { OpusLib } {
+    let .Some(i) = m.index(heard) else { return }
+    if !is_newer(heard.sequence, m.streams[i].last) { return }
+    m.streams[i].last = heard.sequence
+    let pcm: Vec<i16> = Vec.filled(MAX_SAMPLES * 2, 0i16)
+    let n = OpusLib.decode(m.streams[i].decoder, heard.opus, heard.opus.len().to_i32(), mut pcm.items.slice_mut(0, MAX_SAMPLES * 2), MAX_SAMPLES.to_i32(), 0)
+    if n <= 0 { return }
+    for k in 0..n.to_u64() / FRAME_SAMPLES {
+        m.streams[i].frames.push_back(pcm.slice(k * FRAME_VALUES, (k + 1) * FRAME_VALUES))
+        if m.streams[i].frames.len() > MAX_FRAMES { let _ = m.streams[i].frames.pop_front() }
+    }
+}
+
+priv fn clip(x: i32) -> i16 { std.num.clamp(x, -32768, 32767).to_i16() }
+
+/// The next 20 ms of everyone together, or nothing if nobody is talking.
+pub fn Mixer.next(mut m: Mixer) -> Option<Vec<i16>> {
+    let sum: Vec<i32> = []
+    for i in 0..m.streams.len() {
+        let ready = m.streams[i].frames.len()
+        if ready >= START_FRAMES { m.streams[i].playing = true }
+        if ready == 0 { m.streams[i].playing = false }
+        if !m.streams[i].playing { continue }
+        if m.streams[i].frames.pop_front() is .Some(frame) {
+            if sum.len() == 0 { sum = Vec.filled(FRAME_VALUES, 0i32) }
+            for k in 0..FRAME_VALUES { sum[k] += frame[k].to_i32() }
+        }
+    }
+    if sum.len() == 0 { .None } else { .Some([clip(x) for x in sum]) }
+}
+
+pub fn Mixer.close(mut m: Mixer) needs { OpusLib } {
+    for s in m.streams { OpusLib.decoder_destroy(s.decoder) }
+    m.streams.clear()
+}
+
+/// The loudest point, in percent.
+pub fn loudness(frame: [i16]) -> u64 {
+    let peak: i32 = 0
+    for x in frame {
+        let v = x.to_i32()
+        peak = std.num.max(peak, if v < 0 { -v } else { v })
+    }
+    peak.to_u64() * 100 / 32768
+}
+
+/// Three short rising notes, so you can hear that the bot works.
+pub fn melody() -> Vec<Vec<i16>> {
+    let frames: Vec<Vec<i16>> = []
+    let per_note: u64 = 15
+    for note in [523.25f64, 659.25, 783.99] {
+        for f in 0..per_note {
+            let frame: Vec<i16> = Vec.with_capacity(FRAME_VALUES)
+            for i in 0..FRAME_SAMPLES {
+                let at = (f * FRAME_SAMPLES + i).to_f64()
+                let length = (per_note * FRAME_SAMPLES).to_f64()
+                // Fade in and out, otherwise it clicks.
+                let fade = std.f64.sin(3.14159265 * at / length)
+                let x = (std.f64.sin(6.28318531 * note * at / 48000.0) * fade * 6000.0).to_i16()
+                frame.push(x)
+                frame.push(x)
+            }
+            frames.push(frame)
+        }
+    }
+    frames
+}

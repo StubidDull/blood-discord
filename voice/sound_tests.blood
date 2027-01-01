@@ -1,0 +1,49 @@
+namespace blood_discord.voice
+
+test "sound survives Opus and the mixer" {
+    provide { OpusLib } {
+        let .Some(e) = new_encoder() else { assert false; return }
+        defer OpusLib.encoder_destroy(e)
+        let mixer = Mixer.new()
+        let number: u16 = 65530
+        let loudest: u64 = 0
+        let pieces: u64 = 0
+        for frame in melody() {
+            let .Some(opus) = compress(e, frame) else { assert false; return }
+            mixer.add(Heard { ssrc: 1, user: 2, sequence: number, opus })
+            // Also checks the jump from packet 65535 to 0.
+            number = ((number.to_u32() + 1) % 65536).to_u16()
+            if mixer.next() is .Some(out) {
+                pieces += 1
+                assert out.len() == FRAME_VALUES
+                loudest = std.num.max(loudest, loudness(out))
+            }
+        }
+        mixer.close()
+        assert pieces == 43
+        assert loudest > 10 && loudest < 30
+    }
+}
+
+test "the mixer drops repeated packets and adds voices together" {
+    provide { OpusLib } {
+        let .Some(e) = new_encoder() else { assert false; return }
+        defer OpusLib.encoder_destroy(e)
+        let mixer = Mixer.new()
+        let .Some(opus) = compress(e, Vec.filled(FRAME_VALUES, 0i16)) else { assert false; return }
+        for _ in 0..5u64 { mixer.add(Heard { ssrc: 1, user: 2, sequence: 9, opus: opus.clone() }) }
+        // One piece only, and that is too little to start playing.
+        assert mixer.next() is .None
+        for i in 10..13u64 {
+            mixer.add(Heard { ssrc: 1, user: 2, sequence: i.to_u16(), opus: opus.clone() })
+            mixer.add(Heard { ssrc: 7, user: 3, sequence: i.to_u16(), opus: opus.clone() })
+        }
+        assert mixer.next() is .Some(_)
+        mixer.close()
+    }
+}
+
+test "packet numbers are compared across the restart at zero" {
+    assert is_newer(0, 65535) && is_newer(5, 4)
+    assert !is_newer(65535, 0) && !is_newer(4, 4)
+}

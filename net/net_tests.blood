@@ -1,0 +1,29 @@
+namespace blood_discord.net
+
+test "the bot logs in, sees people in voice channels and gets a ticket" {
+    let g = Gateway.new(std.Redacted.new("abc"))
+    g.on_text("{\"op\":10,\"d\":{\"heartbeat_interval\":1000}}", 0)
+    assert g.outbox.len() == 1
+    g.on_text("{\"op\":0,\"s\":1,\"t\":\"READY\",\"d\":{\"user\":{\"id\":\"10\",\"username\":\"tester\"}}}", 0)
+    assert g.me == 10 && g.bot_name == "tester"
+    g.on_text("{\"op\":0,\"s\":2,\"t\":\"GUILD_CREATE\",\"d\":{\"id\":\"20\",\"voice_states\":[{\"user_id\":\"50\",\"channel_id\":\"30\"}]}}", 0)
+    assert g.seats == [Seat { user: 50, guild: 20, channel: 30 }]
+    g.on_text("{\"op\":0,\"s\":3,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"60\",\"channel_id\":\"30\",\"member\":{\"user\":{\"bot\":true}}}}", 0)
+    assert g.seats.len() == 1
+    g.on_text("{\"op\":0,\"s\":4,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"10\",\"channel_id\":\"30\",\"session_id\":\"s1\"}}", 0)
+    g.on_text("{\"op\":0,\"s\":5,\"t\":\"VOICE_SERVER_UPDATE\",\"d\":{\"guild_id\":\"20\",\"token\":\"t\",\"endpoint\":\"voice.example:443\"}}", 0)
+    assert g.session_id == "s1" && g.ticket is .Some(_)
+    g.on_text("{\"op\":0,\"s\":6,\"t\":\"VOICE_STATE_UPDATE\",\"d\":{\"guild_id\":\"20\",\"user_id\":\"50\",\"channel_id\":null}}", 0)
+    assert g.seats.len() == 0
+}
+
+test "the heartbeat carries the last number Discord sent" {
+    let g = Gateway.new(std.Redacted.new("abc"))
+    g.on_text("{\"op\":10,\"s\":null,\"d\":{\"heartbeat_interval\":1000}}", 0)
+    g.on_text("{\"op\":0,\"s\":7,\"t\":\"X\",\"d\":{}}", 0)
+    g.outbox.clear()
+    g.tick(499_999_999)
+    assert g.outbox.len() == 0
+    g.tick(500_000_000)
+    if g.outbox[0] is .Text(t) { assert t == "{\"op\":1,\"d\":7}" } else { assert false }
+}

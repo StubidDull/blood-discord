@@ -1,0 +1,143 @@
+/// The main connection to Discord, as far as the voice test needs it: log in as a bot, see who
+/// is in which voice channel, and ask to join one.
+/// These functions only change `Gateway` and fill its `outbox`; they never touch the network.
+namespace blood_discord.net
+
+pub const GATEWAY_URL: str = "wss://gateway.discord.gg/?v=10&encoding=json"
+/// "Guilds" and "voice states". Neither needs special approval from Discord.
+priv const INTENTS: u64 = 129
+
+/// A person in a voice channel.
+@derive(Copy, Eq, Show) pub struct Seat { pub user: u64, pub guild: u64, pub channel: u64 }
+
+/// What Discord gives us to open the voice connection.
+pub struct VoiceTicket { pub endpoint: str, pub token: std.Redacted<str> }
+
+pub struct Gateway {
+    priv token: std.Redacted<str>
+    pub me: u64 = 0
+    pub bot_name: str = ""
+    pub seats: Vec<Seat> = []
+    pub session_id: str = ""
+    pub ticket: Option<VoiceTicket> = .None
+    pub outbox: Vec<Outgoing> = []
+    /// Set when the connection can't continue.
+    pub ended: Option<str> = .None
+    priv last_seq: Option<u64> = .None
+    priv beat_ns: u64 = 0
+    priv next_beat: u64 = 0
+}
+
+pub fn Gateway.new(move token: std.Redacted<str>) -> Gateway { Gateway { token } }
+
+priv fn Gateway.beat(mut g: Gateway) {
+    let seq = if g.last_seq is .Some(n) { "$n" } else { "null" }
+    g.outbox.push(Outgoing.Text("{\"op\":1,\"d\":$seq}"))
+}
+
+/// Sends the regular "I'm still here" when it is due.
+pub fn Gateway.tick(mut g: Gateway, now: u64) {
+    if g.beat_ns == 0 || now < g.next_beat { return }
+    g.beat()
+    g.next_beat = now + g.beat_ns
+}
+
+/// Asks to join `seat`'s voice channel.
+pub fn Gateway.join(mut g: Gateway, seat: Seat) {
+    // Forget answers to an earlier request.
+    g.session_id = ""
+    g.ticket = .None
+    g.outbox.push(Outgoing.Text("{\"op\":4,\"d\":{\"guild_id\":\"${seat.guild}\",\"channel_id\":\"${seat.channel}\",\"self_mute\":false,\"self_deaf\":false}}"))
+}
+
+/// Asks to leave the voice channel.
+pub fn Gateway.leave(mut g: Gateway, guild: u64) {
+    g.outbox.push(Outgoing.Text("{\"op\":4,\"d\":{\"guild_id\":\"$guild\",\"channel_id\":null,\"self_mute\":false,\"self_deaf\":false}}"))
+}
+
+priv fn Gateway.identify(mut g: Gateway) {
+    let token = quoted(g.token.expose().to_owned())
+    g.outbox.push(Outgoing.Text("{\"op\":2,\"d\":{\"token\":$token,\"intents\":$INTENTS,\"properties\":{\"os\":\"linux\",\"browser\":\"blood_discord\",\"device\":\"blood_discord\"}}}"))
+}
+
+priv fn is_bot(state: std.json.Value) -> bool {
+    let .Some(member) = state.get_view("member") else { return false }
+    let .Some(user) = member.get_view("user") else { return false }
+    let .Some(bot) = user.get_view("bot") else { return false }
+    bot.as_bool() ?? false
+}
+
+/// Remembers where someone is now. Channel 0 means: in none.
+priv fn Gateway.place(mut g: Gateway, state: std.json.Value, guild: u64) {
+    let user = id_at(state, "user_id")
+    let channel = id_at(state, "channel_id")
+    if user == g.me {
+        g.session_id = text_at(state, "session_id")
+        return
+    }
+    if is_bot(state) { return }
+    g.seats.retain { s => s.user != user || s.guild != guild }
+    if channel != 0 { g.seats.push(Seat { user, guild, channel }) }
+}
+
+priv fn Gateway.on_event(mut g: Gateway, name: str, d: std.json.Value) {
+    match name {
+        "READY" => {
+            if d.get_view("user") is .Some(user) {
+                g.me = id_at(user, "id")
+                g.bot_name = text_at(user, "username")
+            }
+        }
+        "GUILD_CREATE" => {
+            let guild = id_at(d, "id")
+            if d.get_view("voice_states") is .Some(states) {
+                for i in 0..states.len() {
+                    if states.at_view(i) is .Some(s) { g.place(s, guild) }
+                }
+            }
+        }
+        "VOICE_STATE_UPDATE" => g.place(d, id_at(d, "guild_id"))
+        "VOICE_SERVER_UPDATE" => {
+            let endpoint = text_at(d, "endpoint")
+            if endpoint.len() > 0 {
+                g.ticket = .Some(VoiceTicket { endpoint, token: std.Redacted.new(text_at(d, "token")) })
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Handles one message from Discord.
+pub fn Gateway.on_text(mut g: Gateway, message: str, now: u64) {
+    let v = std.json.Value.parse(message) catch {
+        std.json.Bad { .. } => {
+            g.ended = .Some("Discord sent something unreadable")
+            return
+        }
+    }
+    if number_at(v, "s") is .Some(seq) { g.last_seq = .Some(seq) }
+    match number_at(v, "op") ?? 99 {
+        0 => if v.get_view("d") is .Some(d) { g.on_event(text_at(v, "t"), d) }
+        1 => g.beat()
+        7 => g.ended = .Some("Discord asked us to reconnect. Please start the test again.")
+        9 => g.ended = .Some("Discord refused the session. Please wait a minute and start again.")
+        10 => {
+            if v.get_view("d") is .Some(d) {
+                g.beat_ns = (number_at(d, "heartbeat_interval") ?? 41250) * 1_000_000
+                // The first one comes early, as Discord asks.
+                g.next_beat = now + g.beat_ns / 2
+            }
+            g.identify()
+        }
+        _ => {}
+    }
+}
+
+/// Explains why Discord closed the main connection.
+pub fn close_reason(code: u16, reason: str) -> str {
+    match code {
+        4004 => "Discord did not accept the bot token. Store it again (see README)."
+        4013 | 4014 => "Discord did not accept the requested bot permissions."
+        _ => "Discord closed the connection (code $code $reason)"
+    }
+}

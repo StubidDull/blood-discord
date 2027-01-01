@@ -1,0 +1,79 @@
+namespace blood_discord.voice
+
+priv fn start(dave: DaveHandle) -> Session needs { DaveLib } {
+    let seat = blood_discord.net.Seat { user: 50, guild: 20, channel: 30 }
+    Session.new(10, seat, "sess", std.Redacted.new("secret\"token"), dave)
+}
+
+priv fn last_text(s: Session) -> str {
+    let n = s.outbox.len()
+    if n == 0 { return "" }
+    match s.outbox[n - 1] { .Text(t) => t.clone(), .Binary(b) => "binary ${b[0]}" }
+}
+
+priv fn description() -> str {
+    let numbers = std.text.join([std.text.show(7u64) for _ in 0..32u64], ",")
+    "{\"op\":4,\"d\":{\"mode\":\"$AES_MODE\",\"secret_key\":[$numbers],\"dave_protocol_version\":1}}"
+}
+
+test "the start of a call follows Discord's order" {
+    provide { DaveLib } {
+        let .Some(dave) = DaveLib.new(10) else { assert false; return }
+        defer DaveLib.free(dave)
+        let s = start(dave)
+        s.identify()
+        // The token must be escaped, and the announced encryption version must be there.
+        assert last_text(s).contains("secret\\\"token") && last_text(s).contains("max_dave_protocol_version\":1")
+        s.on_text("{\"op\":8,\"d\":{\"heartbeat_interval\":1000,\"v\":8}}", 0)
+        s.on_text("{\"op\":2,\"seq\":4,\"d\":{\"ssrc\":77,\"ip\":\"203.0.113.9\",\"port\":5000,\"modes\":[\"$AES_MODE\"]}}", 0)
+        assert s.ssrc == 77 && s.server == .Some(("203.0.113.9", 5000u16))
+        s.tick(400_000_000)
+        assert !last_text(s).contains("seq_ack")
+        s.tick(500_000_000)
+        assert last_text(s) == "{\"op\":3,\"d\":{\"t\":500,\"seq_ack\":4}}"
+        s.on_text(description(), 0)
+        assert last_text(s) == "binary 26"
+        assert s.ended is .None
+    }
+}
+
+test "without an agreed key no sound is sent" {
+    provide { DaveLib, crypto.awslc.Sys, crypto.awslc.Live } {
+        let .Some(dave) = DaveLib.new(10) else { assert false; return }
+        defer DaveLib.free(dave)
+        let s = start(dave)
+        s.on_text(description(), 0)
+        assert s.pack([1u8, 2, 3]) is .None
+        // A broken welcome: ask to be added again, and still send nothing.
+        s.on_binary([0u8, 9, 30, 0, 3, 1, 2, 3, 4])
+        assert s.can_send == false && last_text(s) == "binary 26"
+        assert s.pack([1u8, 2, 3]) is .None && s.counters.sent == 0
+    }
+}
+
+test "a call without end-to-end encryption stops the test" {
+    provide { DaveLib } {
+        let .Some(dave) = DaveLib.new(10) else { assert false; return }
+        defer DaveLib.free(dave)
+        let s = start(dave)
+        s.on_text("{\"op\":21,\"d\":{\"transition_id\":1,\"protocol_version\":0}}", 0)
+        assert s.ended is .Some(_) && !s.can_send
+    }
+}
+
+test "sound that arrives before its speaker is known is kept" {
+    provide { DaveLib, crypto.awslc.Sys, crypto.awslc.Live } {
+        let .Some(dave) = DaveLib.new(10) else { assert false; return }
+        defer DaveLib.free(dave)
+        let s = start(dave)
+        s.on_text(description(), 0)
+        // Silence is never end-to-end encrypted, so it gets through without a group.
+        let packet = seal_packet(Vec.filled(32, 7u8), 1, 5, 960, 99, SILENCE)?
+        assert s.unpack(packet) is .None && s.counters.early == 1
+        assert s.release_held().len() == 0
+        s.on_text("{\"op\":5,\"d\":{\"user_id\":\"50\",\"ssrc\":99,\"speaking\":1}}", 0)
+        let found = s.release_held()
+        assert found.len() == 1 && found[0].user == 50 && found[0].sequence == 5
+        assert s.release_held().len() == 0
+    }
+}
