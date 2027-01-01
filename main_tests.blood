@@ -1,0 +1,9 @@
+namespace blood_discord
+
+test "the empty window draws without a real screen" {
+    let s = State {}
+    let w = ui.Scene.open<Msg>(64, 1100.0, 720.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert title() == "Blood Discord"
+}

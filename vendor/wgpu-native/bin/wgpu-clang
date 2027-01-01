@@ -1,0 +1,6 @@
+#!/bin/sh
+# Clang wrapper from Blood's pkg/ui README. It lets Blood find the wgpu-native
+# copy in this project, so nothing has to be installed system-wide.
+# It must stay in a folder called "bin" next to "include" and "lib".
+prefix="$(cd "$(dirname "$0")/.." && pwd)"
+exec clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"

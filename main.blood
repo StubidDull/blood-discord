@@ -1,0 +1,28 @@
+namespace blood_discord
+
+/// The text in the window's title bar.
+pub fn title() -> str { "Blood Discord" }
+
+/// Things the user can do. Nothing yet: stage 1 is only an empty window.
+@derive(Copy, Eq) pub enum Msg { Noop }
+
+/// Everything the app remembers while it runs.
+@derive(Copy) pub struct State {}
+
+/// Describes what the window shows. For now only a dark background.
+pub fn draw(_s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let background = v.style(ui.Style { bg: .Some(t.bg) })
+    v.col("root", ui.Box { h: .Fill, style: background }) { mut _v => }
+}
+
+/// Reacts to messages from the window.
+pub fn on(mut _s: State, move _msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    move cmds
+}
+
+/// Opens the window and waits until it closes.
+/// Exit code 0: closed normally. Exit code 2: the window could not open.
+pub fn main() -> u8 {
+    provide { ui.WindowHost } { ui.run(title(), 1100.0, 720.0, State {}, draw, on) }
+}
