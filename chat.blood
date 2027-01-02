@@ -20,6 +20,38 @@ priv fn picture(s: State, l: Look, mut v: ui.View<Msg>, key: str, p: blood_disco
             }
             _ => {}
         }
+        if s.pictures.lookup(p.url) is .Some(.Ready(_)) {
+            v.rect("open", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), h: .Fill })
+            v.on_click(Msg.Enlarge(p.clone()))
+            v.describe_click_label("Open the picture large")
+        }
+    }
+}
+
+/// A picture on top of everything, as large as the window allows. Until the large version is there,
+/// the one from the chat is stretched.
+pub fn large_picture(s: State, l: Look, p: blood_discord.net.Picture, mut v: ui.View<Msg>) {
+    let space = v.vp()
+    let by = std.num.min(1.0f32, std.num.min((space.w - 48.0) / p.full_w, (space.h - 96.0) / p.full_h))
+    let size = ui.Size { w: std.num.max(p.full_w * by, 1.0f32), h: std.num.max(p.full_h * by, 1.0f32) }
+    let large = s.pictures.lookup(p.large_name())
+    let note = match large {
+        .Some(.Loading) => "Loading the large version..."
+        .Some(.Failed) => "The large version could not be loaded. Click or press Esc to close."
+        _ => "Click or press Esc to close"
+    }
+    let dark = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.from_rgb(0x000000, 0.85)) })
+    v.stack("large", ui.Box { style: dark, h: .Fill }) { mut v =>
+        v.key(.Escape, ui.Mods {}, Msg.Shrink)
+        v.describe_dialog()
+        v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            if large is .Some(.Ready(id)) { v.image("image", size, id) }
+            else if s.pictures.lookup(p.url) is .Some(.Ready(id)) { v.image("small", size, id) }
+            v.text_box("note", note, .Hug, .Hug, font(mut v, 13.0, ui.FACE_REGULAR, l.t.muted))
+        }
+        v.rect("close", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), h: .Fill })
+        v.on_click(Msg.Shrink)
+        v.describe_click_label("Close the picture")
     }
 }
 

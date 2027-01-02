@@ -252,3 +252,52 @@ test "messages of one person belong together until something changes" {
     other.author = 6
     assert starts_anew(.Some(a), other)
 }
+
+test "pictures are loaded once, at the size they have on this screen" {
+    let s = chatting()
+    let m = said(77, "look")
+    m.pictures = [blood_discord.net.Picture { url: "https://media.discordapp.net/a.png?ex=1", w: 400.0, h: 300.0, full_w: 5120.0, full_h: 3840.0 }]
+    s.logs[0].messages.push(m)
+    s.scale = 2.0
+    let wants = s.missing()
+    let same = wants.filter { x => x.url == "https://media.discordapp.net/a.png?ex=1" }
+    assert same.len() == 1
+    assert same[0].link == "https://media.discordapp.net/a.png?ex=1&format=webp&width=800&height=600"
+    assert s.missing().len() == 0
+}
+
+test "a large picture is loaded only while it is open" {
+    let s = chatting()
+    let small = "https://media.discordapp.net/a.png?ex=1"
+    let m = said(77, "look")
+    m.pictures = [blood_discord.net.Picture { url: small.clone(), w: 400.0, h: 300.0, full_w: 5120.0, full_h: 3840.0 }]
+    let p = m.pictures[0].clone()
+    s.logs[0].messages.push(m)
+    for x in s.missing() { assert !blood_discord.net.is_large(x.url) && !x.link.contains("2560") }
+    s.pictures.insert(small.clone(), Pic.Ready(ui.ImageId.none()))
+    let w = ui.Scene.open<Msg>(256, 1100.0, 720.0)
+    // A click with the mouse opens it, and asks for it once, no larger than needed.
+    show_again(mut w, s)
+    let line = log_id(1).child("m77").child("in").child("line").child("body").child("p0")
+    let .Some(at) = w.rect_of(line) else { assert false; return }
+    point(mut w, mut s, at.x + 20.0, at.y + 20.0)
+    assert s.large is .Some(_)
+    let wants = s.missing()
+    assert wants.len() == 1 && wants[0].url == p.large_name()
+    assert wants[0].link == "$small&format=webp&width=2560&height=1920"
+    assert s.missing().len() == 0 && s.needs(p.large_name())
+    show_again(mut w, s)
+    // Closing forgets it, also when it arrives or fails afterwards.
+    press(mut w, mut s, .Key { key: .Escape })
+    assert s.large is .None && !s.needs(p.large_name()) && s.needs(small)
+    hear(mut s, .NoPicture(p.large_name()))
+    assert !s.pictures.contains(p.large_name()) && s.pictures.contains(small)
+    // A loaded one is given back by the window.
+    tap(mut s, .Enlarge(p.clone()))
+    s.pictures.insert(p.large_name(), Pic.Ready(ui.ImageId.none()))
+    click(mut w, mut s, ui.key("root").child("large").child("close"))
+    assert s.large is .None && s.unload.len() == 1 && !s.pictures.contains(p.large_name())
+    // A picture that is already shown in full needs no second version.
+    tap(mut s, .Enlarge(blood_discord.net.Picture { url: small.clone(), w: 300.0, h: 200.0, full_w: 300.0, full_h: 200.0 }))
+    assert s.missing().len() == 0
+}

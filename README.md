@@ -18,9 +18,9 @@ people there. Your own friends list, conversations and calls outside of servers 
 
 | | |
 |---|---|
-| Memory on the login page | 158 MB (80 MB) |
-| Memory logged in, one channel open with 50 messages and 27 pictures | 241 MB (152 MB) |
-| Graphics memory | 215 MB |
+| Memory on the login page | 159 MB (76 MB) |
+| Memory logged in, one channel open with 50 messages and 27 pictures | 173 MB (88 MB) |
+| Graphics memory | 218 MB |
 | Processor | 0 % on the login page, about 1 % of one core while switching between channels |
 | Size of the program | 7.5 MB, plus 29 MB of libraries and a font |
 | Code | about 7,400 lines of Blood with tests, and 500 lines of C |
@@ -28,10 +28,11 @@ people there. Your own friends list, conversations and calls outside of servers 
 | Sound | PipeWire and Opus |
 | Encryption in calls | libdave, Discord's own library for end-to-end encryption |
 
-Measured on 2027-01-01 with a made-up server, on Fedora 45 with KDE, a Ryzen 5 5600 and an RTX 5070.
+Measured on 2027-01-02 with a made-up server, on Fedora 45 with KDE, a Ryzen 5 5600 and an RTX 5070.
 It was one short measurement: other computers will differ, and memory grows with every picture you
 load. Calls were not measured. The first number counts everything the app uses, also what it shares with
-other programs. The one in brackets counts only its part of the shared memory.
+other programs. The one in brackets counts only its part of the shared memory. The very first start
+after building the app needs about 70 MB more, because the graphics driver prepares itself then.
 
 ## Disclaimers
 
@@ -122,6 +123,9 @@ to "All Messages", unless you are looking at that channel. They use Fedora's `no
 
 If the connection drops, it tries again after 5 seconds, then 10, 20 and so on up to 5 minutes.
 With a wrong token it goes back to the login page and says so.
+
+Click a picture to see it large. Only then the app loads the large version, and it forgets it again
+when you close the picture.
 
 Click a voice channel: the app shows who is in there and asks whether you really want to join. The
 box at the bottom left shows the call. Its buttons, also below the people in the call, are **Mute**,

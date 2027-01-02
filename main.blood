@@ -113,6 +113,7 @@ pub fn follow_end(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, mut last
 
 /// Gives a loaded picture to the window.
 priv fn keep_picture(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State, url: str, w: u64, h: u64, rgba: Vec<u8>) needs { ui.WindowHost } {
+    if !s.needs(url) { return }
     let id = ui.ImageId.none()
     let old = s.pictures.lookup(url)
     let _ = r.with_window(ui.app.MAIN) { mut sh =>
@@ -133,7 +134,7 @@ priv fn tidy_pictures(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) need
 }
 
 /// Shows the window until it closes.
-priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Channel<blood_discord.net.Ask>, pictures: std.sync.Channel<str>, notices: std.sync.Channel<Notice>, orders: std.sync.Channel<blood_discord.net.Order>, doors: std.sync.Channel<blood_discord.net.Entry>, links: std.sync.Channel<str>, folder: str, seed: str) -> u8
+priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Channel<blood_discord.net.Ask>, pictures: std.sync.Channel<blood_discord.net.Want>, notices: std.sync.Channel<Notice>, orders: std.sync.Channel<blood_discord.net.Order>, doors: std.sync.Channel<blood_discord.net.Entry>, links: std.sync.Channel<str>, folder: str, seed: str) -> u8
     needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let file = "$folder/settings.json"
     let book = "$folder/chats.json"
@@ -149,7 +150,10 @@ priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Chan
     let settled = std.time.wall_ns()
     while r.next(mut s, { _s, mut sh => sh.window_with(ui.app.MAIN, title(), size) }, { _id, s, mut v => draw(s, mut v) }, on) {
         if r.has_open_error(ui.app.MAIN) { return 2 }
-        if r.window(ui.app.MAIN) is .Some(info) { s.focused = info.focused }
+        if r.window(ui.app.MAIN) is .Some(info) {
+            s.focused = info.focused
+            s.scale = info.scale
+        }
         s.look()
         let now = std.time.wall_ns()
         if now - settled > SETTLE_NS {
@@ -173,6 +177,12 @@ priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Chan
             }
             let _ = r.send(mut s, ui.app.MAIN, Msg.News(item), on)
         }
+        if s.unload.len() > 0 {
+            let old = std.mem.take(mut s.unload)
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                for id in old { sh.release_image(id) }
+            }
+        }
         for ask in std.mem.take(mut s.asks) { let _ = asks.try_send(ask.clone()) }
         for x in std.mem.take(mut s.orders) { let _ = orders.try_send(x.clone()) }
         if s.unsaved {
@@ -183,7 +193,7 @@ priv fn show(news: std.sync.Channel<blood_discord.net.News>, asks: std.sync.Chan
         }
         for n in std.mem.take(mut s.notices) { let _ = notices.try_send(n.clone()) }
         if s.picked != scroll.channel && s.pictures.len() > MANY_PICTURES { tidy_pictures(mut r, mut s) }
-        for url in s.missing() { let _ = pictures.try_send(url.clone()) }
+        for x in s.missing() { let _ = pictures.try_send(x.clone()) }
         follow_end(mut r, mut s, mut scroll)
     }
     s.remember()
@@ -206,7 +216,7 @@ pub fn main() -> u8 {
     } {
         let news = std.sync.Channel.new<blood_discord.net.News>(0)
         let asks = std.sync.Channel.new<blood_discord.net.Ask>(0)
-        let pictures = std.sync.Channel.new<str>(0)
+        let pictures = std.sync.Channel.new<blood_discord.net.Want>(0)
         let notices = std.sync.Channel.new<Notice>(0)
         let orders = std.sync.Channel.new<blood_discord.net.Order>(0)
         let moves = std.sync.Channel.new<blood_discord.net.Move>(0)

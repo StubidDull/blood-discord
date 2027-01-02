@@ -1,8 +1,9 @@
 /// Messages, turned from Discord's JSON into what the window shows.
 namespace blood_discord.net
 
-/// A picture to load. `w` and `h` are the size it is shown at.
-@derive(Eq, Show) pub struct Picture { pub url: str, pub w: f32, pub h: f32 }
+/// A picture to load. `w` and `h` are the size it is shown at in the chat, `full_w` and `full_h` the
+/// size of the original.
+@derive(Eq, Show) pub struct Picture { pub url: str, pub w: f32, pub h: f32, pub full_w: f32, pub full_h: f32 }
 
 @derive(Eq, Show) pub struct Message {
     pub id: u64
@@ -97,6 +98,9 @@ pub fn avatar_url(user: std.json.Value) -> str {
 
 priv const BOX_W: f32 = 400.0
 priv const BOX_H: f32 = 300.0
+/// The longest side of a large version, in pixels.
+priv const LARGE: f32 = 2560.0
+priv const LARGE_MARK: str = "#large"
 
 /// The size at which a picture of `w` by `h` fits into the chat. Small ones keep their size.
 pub fn fit(w: u64, h: u64) -> (f32, f32) {
@@ -106,10 +110,29 @@ pub fn fit(w: u64, h: u64) -> (f32, f32) {
     (std.num.max(fw * scale, 1.0f32), std.num.max(fh * scale, 1.0f32))
 }
 
-/// Asks Discord's picture server for the size we need instead of the original.
-priv fn smaller(url: str, w: f32, h: f32) -> str {
+/// The link for loading the picture at the size it takes up on the screen instead of the original
+/// size. `scale` is how many pixels of the screen make up one point, for example 2 on a screen
+/// with very small pixels.
+pub fn Picture.link(p: Picture, scale: f32) -> str {
+    let by = std.num.clamp(scale, 1.0f32, 3.0f32)
+    sized(p.url, p.w * by, p.h * by)
+}
+
+/// The link for the large version, which is loaded only when the user opens the picture.
+pub fn Picture.large_link(p: Picture) -> str {
+    let by = std.num.min(1.0f32, LARGE / std.num.max(p.full_w, p.full_h))
+    sized(p.url, p.full_w * by, p.full_h * by)
+}
+
+/// The name of the large version, to tell it from the one in the chat.
+pub fn Picture.large_name(p: Picture) -> str { "${p.url}$LARGE_MARK" }
+
+/// Whether `name` is the name of a large version.
+pub fn is_large(name: str) -> bool { name.ends_with(LARGE_MARK) }
+
+priv fn sized(url: str, w: f32, h: f32) -> str {
     let join = if !url.contains("?") { "?" } else if url.ends_with("&") || url.ends_with("?") { "" } else { "&" }
-    "$url${join}format=webp&width=${(w * 2.0).to_u64()}&height=${(h * 2.0).to_u64()}"
+    "$url${join}format=webp&width=${(w + 0.5).to_u64()}&height=${(h + 0.5).to_u64()}"
 }
 
 /// What the "message" says if it only reports an event.
@@ -178,7 +201,7 @@ pub fn read_message(v: std.json.Value, me: u64) -> Message needs { std.sys.Clock
             let h = number_at(x, "height") ?? 0
             if text_at(x, "content_type").starts_with("image/") && w > 0 && h > 0 {
                 let size = fit(w, h)
-                pictures.push(Picture { url: smaller(text_at(x, "proxy_url"), size.0, size.1), w: size.0, h: size.1 })
+                pictures.push(Picture { url: text_at(x, "proxy_url"), w: size.0, h: size.1, full_w: w.to_f32(), full_h: h.to_f32() })
             } else {
                 files.push(text_at(x, "filename"))
             }

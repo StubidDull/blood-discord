@@ -274,13 +274,17 @@ priv fn load_picture(url: str) -> image.Image needs { http.Client } fails { Stop
     }
 }
 
+/// A picture to load: the name the app knows it by, and the link to load it from.
+@derive(Eq, Show) pub struct Want { pub url: str, pub link: str }
+
 /// Loads pictures one after the other until the app closes.
-pub fn serve_pictures(urls: std.sync.Channel<str>, news: std.sync.Channel<News>) needs { http.Client } {
+pub fn serve_pictures(wants: std.sync.Channel<Want>, news: std.sync.Channel<News>) needs { http.Client } {
     loop {
-        let url = urls.recv() catch {
+        let want = wants.recv() catch {
             std.sync.ChannelClosed { .. } => return
         }
-        let loaded = try load_picture(url)
+        let loaded = try load_picture(want.link)
+        let url = want.url.clone()
         match loaded {
             .Ok(x) => tell(news, News.Picture { url, w: x.w.to_u64(), h: x.h.to_u64(), rgba: x.pixels })
             .Err(_) => tell(news, News.NoPicture(url))

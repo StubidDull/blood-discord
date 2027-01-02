@@ -259,6 +259,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         }
         if s.asked() is .Some(c) { join_question(s, l, c, mut v) }
         if s.adding { add_window(s, l, mut v) }
+        if s.large is .Some(p) { large_picture(s, l, p, mut v) }
         if s.shown is .Some(p) { person_card(s, l, p, mut v) }
     }
 }

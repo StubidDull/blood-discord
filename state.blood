@@ -44,6 +44,9 @@ pub enum Msg {
     /// Open or copy the link that adds the bot to a server.
     Invite
     CopyInvite
+    /// Open a picture large, or close it again.
+    Enlarge(blood_discord.net.Picture)
+    Shrink
     /// Show someone, or nobody.
     Show(blood_discord.net.Person)
     Away
@@ -141,6 +144,8 @@ pub struct State {
     pub seen: Vec<(u64, u64)> = []
     /// Whether the user is looking at the window.
     pub focused: bool = true
+    /// How many pixels of the screen make up one point of the window.
+    pub scale: f32 = 1.0
     /// Set to scroll to the newest message.
     pub to_end: bool = false
     /// Everyone in a voice channel.
@@ -165,6 +170,9 @@ pub struct State {
     /// Links to open in the browser, and text for the clipboard, or "".
     pub links: Vec<str> = []
     pub copy: str = ""
+    /// The picture that is open large, and large versions the window should forget.
+    pub large: Option<blood_discord.net.Picture> = .None
+    pub unload: Vec<ui.ImageId> = []
     /// Whether the window about adding the bot to a server is open, and whether its link was copied.
     pub adding: bool = false
     pub copied: bool = false
@@ -498,15 +506,34 @@ priv fn State.fill(mut s: State, channel: u64, before: u64, move list: Vec<blood
     s.logs[at].loading = false
 }
 
+/// Closes the large picture and gives its memory back.
+priv fn State.shrink(mut s: State) {
+    let .Some(p) = std.mem.replace(mut s.large, .None) else { return }
+    if s.pictures.remove(p.large_name()) is .Some(pic) && pic is .Ready(id) { s.unload.push(id) }
+}
+
+/// Whether the window still needs the picture with this name. A large version that arrives after
+/// the user closed it does not count.
+pub fn State.needs(s: State, name: str) -> bool {
+    if !blood_discord.net.is_large(name) { return true }
+    if s.large is .Some(p) { p.large_name() == name } else { false }
+}
+
+/// Whether the chat's version has fewer pixels than the original, so that loading more makes sense.
+priv fn State.has_more(s: State, p: blood_discord.net.Picture) -> bool {
+    p.full_w > p.w * std.num.max(s.scale, 1.0f32) + 1.0
+}
+
 /// Back to the login page. Nothing of the account stays.
 priv fn State.forget(mut s: State, why: str, again: bool, stored: bool) {
     s.remember()
+    s.shrink()
     let orders = std.mem.take(mut s.orders)
     if s.call.state != .Idle { orders.push(blood_discord.net.Order.Leave) }
     s = State {
         page: true, why: why.clone(), own_account: s.own_account, stored, secret: if again { s.secret.clone() } else { .None }
         book: s.book.clone(), book_changed: s.book_changed
-        seed: s.seed.clone(), sent: s.sent, focused: s.focused, orders
+        seed: s.seed.clone(), sent: s.sent, focused: s.focused, scale: s.scale, unload: std.mem.take(mut s.unload), orders
         muted: s.muted, deaf: s.deaf, mics: s.mics.clone(), speakers: s.speakers.clone()
         settings: s.settings.clone(), unsaved: s.unsaved, pictures: std.mem.replace(mut s.pictures, Map.new<str, Pic>())
     }
@@ -607,7 +634,7 @@ pub fn State.learn(mut s: State, move news: blood_discord.net.News) {
             if s.log_at(message.channel) is .Some(at) { let _ = s.logs[at].put(message) }
         }
         .NotSent { tag, why } => if s.sending.find_index({ d => d.tag == tag }) is .Some(at) { s.sending[at].why = why }
-        .NoPicture(url) => s.pictures.insert(url, Pic.Failed)
+        .NoPicture(url) => if s.needs(url) { s.pictures.insert(url, Pic.Failed) }
         .People(list) => s.people = list
         .Call { guild, channel, state } => {
             // News about a call the user has left already, or swapped for another one.
@@ -642,8 +669,13 @@ priv const MOST_PICTURES: u64 = 900
 priv const MOST_FACES: u64 = 50
 
 /// Pictures the window shows now but does not have yet. They count as "loading" from here on.
-pub fn State.missing(mut s: State) -> Vec<str> {
+pub fn State.missing(mut s: State) -> Vec<blood_discord.net.Want> {
     let urls: Vec<str> = []
+    let links: Map<str, str> = Map.new()
+    if s.large is .Some(p) && s.has_more(p) {
+        urls.push(p.large_name())
+        links.insert(p.large_name(), p.large_link())
+    }
     urls.push(s.avatar.clone())
     for x in s.servers { urls.push(x.icon.clone()) }
     for p in s.people { urls.push(p.avatar.clone()) }
@@ -655,14 +687,17 @@ pub fn State.missing(mut s: State) -> Vec<str> {
     if s.log_at(s.picked) is .Some(at) {
         for m in s.logs[at].messages {
             urls.push(m.avatar.clone())
-            for p in m.pictures { urls.push(p.url.clone()) }
+            for p in m.pictures {
+                urls.push(p.url.clone())
+                links.insert(p.url.clone(), p.link(s.scale))
+            }
         }
     }
-    let out: Vec<str> = []
+    let out: Vec<blood_discord.net.Want> = []
     for url in urls {
         if url.len() == 0 || s.pictures.contains(url) || s.pictures.len() >= MOST_PICTURES { continue }
         s.pictures.insert(url.clone(), Pic.Loading)
-        out.push(url.clone())
+        out.push(blood_discord.net.Want { url: url.clone(), link: links.lookup(url) ?? url.clone() })
     }
     out
 }
@@ -746,6 +781,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.adding = open && s.bot && s.app != 0
             s.copied = false
         }
+        .Enlarge(p) => {
+            s.shrink()
+            s.large = .Some(p)
+        }
+        .Shrink => s.shrink()
         .Invite => {
             s.adding = false
             s.links.push(s.invite())
